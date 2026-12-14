@@ -1,0 +1,40 @@
+# Datasets & raw archives (stored on local SSD / downloaded on demand)
+datasets/
+_raw/
+*.zip
+*.tar
+*.tar.gz
+*.rar
+
+# Model weights, checkpoints & training runs (persisted on Drive, not in Git)
+*.pt
+*.pth
+*.ckpt
+*.h5
+*.onnx
+*.engine
+*.safetensors
+smoke_test/runs/
+full_run/runs/
+runs/
+weights/
+
+# Large generated plots / binary artifacts (keep lightweight CSV/JSON metrics tracked or ignored as needed)
+smoke_test/reports/*.png
+full_run/reports/*.png
+
+# Python / Jupyter / OS caches & temp files
+__pycache__/
+*.py[cod]
+*$py.class
+.ipynb_checkpoints/
+.pytest_cache/
+*.tmp
+*.log
+.DS_Store
+Thumbs.db
+
+# Secrets / API keys (NEVER commit)
+.env
+*.key
+secrets.*
