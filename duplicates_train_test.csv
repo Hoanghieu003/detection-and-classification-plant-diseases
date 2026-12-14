@@ -1,0 +1,11 @@
+dataset,train_path,test_path,train_orig_filenames,test_orig_filenames,sha256
+PlantDoc,images/train/PlantDoc_train_01318.jpg,images/test/PlantDoc_test_00030.jpg,1421_0.jpeg?itok=FMtmgePj.jpg,1421_0.jpeg?itok=FMtmgePj.jpg,c53ad8d40c38debfbc0b79a87d0f3649c20b933a65f5b78a6931f59d06aad498
+PlantDoc,images/train/PlantDoc_train_01870.jpg,images/test/PlantDoc_test_00044.jpg,2015070295153021.jpg,2015070295153021.jpg,6e777d1b6829140e66573f918c0f1681ca4cd2979859c37435c84977153ec223
+PlantDoc,images/train/PlantDoc_train_00631.jpg,images/test/PlantDoc_test_00064.jpg,5816740026_d42ef24413_Phytophthora-Infestans.jpg,5816740026_d42ef24413_Phytophthora-Infestans.jpg,a981ee59e5e1dcafd0d225f74369a05969200352c17743318c31987083ab6f4c
+PlantDoc,images/train/PlantDoc_train_00056.jpg,images/test/PlantDoc_test_00098.jpg,IMG_42231.jpg,IMG_42231.jpg,ee3838e2249e671b7b4510b0d3831f30882e2bcbf20c9c8c42ee8f4e1b95fcce
+PlantDoc,images/train/PlantDoc_train_01384.jpg,images/test/PlantDoc_test_00127.jpg,backus-056-potato-blight.jpg,backus-056-potato-blight.jpg,64c0f7b5701e815769bad881c0834ffb3b58018233fc3af42c3a1b7968f86973
+PlantDoc,images/train/PlantDoc_train_01092.jpg,images/test/PlantDoc_test_00136.jpg,corn-gray-leaf-spot-f4.jpg,corn-gray-leaf-spot-f4.jpg,9120578a76fd8539da220def6e0609ebb2435decc7a9c34b949e46e86e794c8d
+PlantDoc,images/train/PlantDoc_train_01495.jpg,images/test/PlantDoc_test_00151.jpg,early-blight-septoria-ls-fig-3.jpg,early-blight-septoria-ls-fig-3.jpg,93c989d8551209bf34d4002ee9fae48ddbf6ab66fc3c27466c0473bcc7c0a2b7
+PlantDoc,images/train/PlantDoc_train_00110.jpg,images/test/PlantDoc_test_00170.jpg,irish-blight-symptoms-on-potato-leaves-atmf8b.jpg,irish-blight-symptoms-on-potato-leaves-atmf8b.jpg,9dd93b4217495fbb725cfdded86d3dc5f98955c9616fff5323be1a00df17be8b
+PlantDoc,images/train/PlantDoc_train_01765.jpg,images/test/PlantDoc_test_00226.jpg,tomato_V8.jpg,tomato_V8.jpg,e23a29c94b58aac28e92f57f95eb6f53e99c874323cb2b90ebd327085721574e
+PlantDoc,images/train/PlantDoc_train_01632.jpg,images/test/PlantDoc_test_00230.jpg,tylcv-seminar-1-638.jpg,tylcv-seminar-1-638.jpg,3c52144e19e95cc3d4170407eaf729d0981b934615eaa183f7f5aa29d8ef265a

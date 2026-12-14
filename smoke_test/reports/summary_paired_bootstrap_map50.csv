@@ -1,0 +1,7 @@
+Dataset,Comparison,N_Test_Imgs,B_Replicates,Delta mAP@50 (pp),95% CI (pp),Bootstrap p-val (2-sided),P(2-Stage > 1-Stage)
+CoffeeLeafCO,2-Stage vs 1-Stage YOLO12n,48,200,-13.82,"[-23.60, -6.35]",0.00995,0.0%
+CoffeeLeafCO,2-Stage vs 1-Stage YOLO12s,48,200,-18.86,"[-24.59, -11.69]",0.00995,0.0%
+PlantDoc,2-Stage vs 1-Stage YOLO12n,48,200,-4.14,"[-8.36, -0.41]",0.0199,0.5%
+PlantDoc,2-Stage vs 1-Stage YOLO12s,48,200,-6.31,"[-11.56, -0.56]",0.0199,0.5%
+TomatoVillage,2-Stage vs 1-Stage YOLO12n,48,200,0.67,"[-0.01, +2.10]",0.06965,97.0%
+TomatoVillage,2-Stage vs 1-Stage YOLO12s,48,200,0.93,"[+0.02, +2.75]",0.04975,98.0%

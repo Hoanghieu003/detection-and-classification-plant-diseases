@@ -1,0 +1,4 @@
+Dataset,N_Imgs,Whole-Image Acc (%),2-Stage Acc (%),Delta Acc (pp),Oracle GT Acc (%),Whole-Image Macro-F1 (%),2-Stage Macro-F1 (%),Delta F1 (pp),Img-McNemar p-val
+CoffeeLeafCO,27,77.78,59.26,-18.52,51.85,78.07,58.07,-20.0,0.2668
+PlantDoc,48,10.42,2.08,-8.33,4.17,7.41,0.7,-6.71,0.2188
+TomatoVillage,29,51.72,20.69,-31.03,27.59,26.67,12.17,-14.5,0.02246
