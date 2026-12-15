@@ -17,20 +17,19 @@
 
 ## Checklist tiếp tục phiên sau (Next Session Handoff)
 
-> **Trạng thái hiện tại (2026-12-14):** Toàn bộ code đã tách xong sang `src/`, kiểm thử CPU + notebook xanh, lưu bền vững trên Google Drive (`/content/drive/MyDrive/two_stage_benchmark`) và nhánh Git `refactor/reproducible-research`. Tập `test` vẫn đang **KHÓA** (`EVAL_TEST = False`).
+> **Trạng thái hiện tại (2026-12-15):** Đã xác minh xong smoke test 1 epoch trên GPU Tesla T4 (`RUN-0007`: khớp chính xác 100% với `RUN-0005` trước khi tách `src/`). Toàn bộ mã nguồn (`src/`), notebook, tài liệu (`.md`), log và checkpoint lưu bền vững trên Google Drive (`/content/drive/MyDrive/two_stage_benchmark`) và nhánh Git `refactor/reproducible-research`. Tập `test` vẫn đang **KHÓA** (`EVAL_TEST = False`).
 
-1. **Khởi động lại phiên mới trên GPU Tesla T4:**
-   - Đổi runtime Colab sang **T4 GPU** (`Runtime → Change runtime type → T4 GPU`).
-   - Chạy Cell 1 (`!nvidia-smi`) và Cell 2 để gắn Drive & tự động đồng bộ symlink `AGENTS.md`, `RESEARCH_PLAN.md`, `experiments.md`, `requirement.md`, `hypotheses.md`, `literature.md`, `duplicates_train_test.csv`, `.agent/`, `src/`.
-2. **Smoke test 1 epoch trên T4 (xác nhận end-to-end với `src/` trên GPU):**
-   - Giữ `SMOKE_TEST = True, EVAL_TEST = False, RESUME = True` (hoặc `RESUME = False` trên 1 bộ để test luồng train `src/train.py` trên T4).
-3. **~~Xác minh tài liệu & siêu dữ liệu dataset (không tốn GPU):~~ *(Đã xong 2026-12-15)***
+1. **~~Khởi động lại phiên mới trên GPU Tesla T4 & Smoke test 1 epoch (`src/`):~~ *(Đã xong 2026-12-15 — `RUN-0007`)***
+   - Đã chạy `RUN-0007` trên Tesla T4 (`PyTorch 2.14.1+cu130`, `ultralytics==8.4.237`, `timm==1.0.32`), xác nhận luồng train/eval/checkpoint Drive hoạt động ổn định và khớp 100% số liệu `val` smoke (`A=0.11%`, `B=0.74%`, `C=1.19%`).
+   - *Lưu ý phiên mới:* Vì dữ liệu chuẩn hóa nằm trên SSD cục bộ (`/content/two_stage_benchmark/datasets`), khi mở runtime T4 mới cần chạy lại Cell gắn Drive, Cell Bước 1 và tải lại **PlantDoc** (riêng `CoffeeLeaf-CO` đang bị Zenodo trả `403 Forbidden` từ IP Colab — nên tải sẵn `CoffeeLeaf-CO_v2.1.0_data.zip` lên Drive trước vòng CoffeeLeafCO).
+2. **~~Xác minh tài liệu & siêu dữ liệu dataset (không tốn GPU):~~ *(Đã xong 2026-12-15)***
    - Đã đối chiếu qua DataCite/Crossref/GitHub: `10.5281/zenodo.19931903` là Concept DOI và `10.5281/zenodo.24691602` là Version DOI của bản `v2.1.0` (CC-BY-4.0); đã cập nhật bảng trích dẫn, DOI và giấy phép chuẩn cho cả 3 bộ vào `literature.md` và xóa file trùng cũ `EXPERIMENTS.md`.
-4. **Chạy Baseline đầy đủ đầu tiên — PlantDoc 1 seed trên tập `val` (cần người dùng duyệt ước tính thời gian/units trước):**
+3. **Bước tiếp theo (ngày mai) — Chạy Baseline đầy đủ đầu tiên: PlantDoc 1 seed trên tập `val` (chờ người dùng xác nhận chạy):**
    - Giả thuyết đã đăng ký trong `hypotheses.md`: **H1** và **H2**.
+   - Ước tính đã báo: **~80–100 phút (~1.4–1.7 giờ)** trên T4 ≈ **~2.5–3.5 Colab Compute Units** (đã nằm rất thấp dưới ngưỡng 40 units).
    - Đặt `SMOKE_TEST = False, EVAL_TEST = False, RESUME = True`, chạy `PlantDoc` (`seed = 42`, 30 ep detector / 25 ep classifier) và lưu `val` metrics + thời gian + commit hash vào `experiments.md`.
    - **STOP TRIGGER #1 (`AGENTS.md`):** Dừng lại ngay sau khi xong Baseline PlantDoc và kích hoạt skill **`reviewer-2`** phản biện trước khi mở rộng sang TomatoVillage & CoffeeLeafCO.
-5. **Mở rộng & Cải tiến (sau khi qua review):**
-   - Chạy 1 seed trên `val` cho **TomatoVillage** và **CoffeeLeafCO** (báo cáo tách riêng vì khung GT là vết bệnh/lá chét nhỏ).
+4. **Mở rộng & Cải tiến (sau khi qua review):**
+   - Chạy 1 seed trên `val` cho **TomatoVillage** và **CoffeeLeafCO** (báo cáo tách riêng vì khung GT là vết bệnh/lá chét nhỏ; dùng file zip `CoffeeLeaf-CO_v2.1.0_data.zip` lưu sẵn trên Drive nếu Zenodo tiếp tục 403).
    - Chạy `src/error_analysis.py` trích Top-20 lỗi nặng nhất & tỷ lệ nhầm chéo loài trên `val` để định hướng cài đặt biến thể **`C2`** (`H-C2`: train Stage 2 trên box dự đoán Stage 1) và **`D`** (`H3`: Stage 1 theo loài cây + mask lớp).
    - Khóa cấu hình cuối → chạy **3–5 seeds** (`src/multi_seed.py`, `mean ± std`) → xin duyệt mở khóa `EVAL_TEST = True` để xuất kết quả cuối song song **Official Test** và **Clean Test**.
