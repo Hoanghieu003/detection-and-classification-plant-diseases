@@ -3,7 +3,7 @@
 ## Bối cảnh
 
 - File làm việc chính: `Custom-Pipeline-Detection-Classification.ipynb` (giao diện gọi module & trực quan hóa) và các module độc lập trong `src/` (`config.py`, `dataset.py`, `model.py`, `train.py`, `eval.py`, `multi_seed.py`, `error_analysis.py`). `plant_experiments_fixed.ipynb` là bản cũ, không dùng nữa.  
-- Tài liệu bắt buộc đọc trước khi làm: `RESEARCH_PLAN.md`, `requirement.md`, `hypotheses.md`, `experiments.md` (symlink `EXPERIMENTS.md`), `literature.md`.  
+- Tài liệu bắt buộc đọc trước khi làm: `RESEARCH_PLAN.md`, `requirement.md`, `hypotheses.md`, `experiments.md`, `literature.md`.  
 - Chạy trên Google Colab (Tesla T4). CBAM và Grad-CAM đã bỏ. Toàn bộ repo, tài liệu, code, log và checkpoint lưu bền vững trên Google Drive (`/content/drive/MyDrive/two_stage_benchmark`).
 
 ## Luật bất di bất dịch (BẮT BUỘC)

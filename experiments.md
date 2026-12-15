@@ -23,8 +23,8 @@
    - Chạy Cell 1 (`!nvidia-smi`) và Cell 2 để gắn Drive & tự động đồng bộ symlink `AGENTS.md`, `RESEARCH_PLAN.md`, `experiments.md`, `requirement.md`, `hypotheses.md`, `literature.md`, `duplicates_train_test.csv`, `.agent/`, `src/`.
 2. **Smoke test 1 epoch trên T4 (xác nhận end-to-end với `src/` trên GPU):**
    - Giữ `SMOKE_TEST = True, EVAL_TEST = False, RESUME = True` (hoặc `RESUME = False` trên 1 bộ để test luồng train `src/train.py` trên T4).
-3. **Xác minh tài liệu & siêu dữ liệu dataset (không tốn GPU):**
-   - Kiểm tra sự khác biệt giữa DOI `10.5281/zenodo.19931903` và link tải `records/24691602` của **CoffeeLeaf-CO**, bổ sung trích dẫn & giấy phép chuẩn vào `literature.md`.
+3. **~~Xác minh tài liệu & siêu dữ liệu dataset (không tốn GPU):~~ *(Đã xong 2026-12-15)***
+   - Đã đối chiếu qua DataCite/Crossref/GitHub: `10.5281/zenodo.19931903` là Concept DOI và `10.5281/zenodo.24691602` là Version DOI của bản `v2.1.0` (CC-BY-4.0); đã cập nhật bảng trích dẫn, DOI và giấy phép chuẩn cho cả 3 bộ vào `literature.md` và xóa file trùng cũ `EXPERIMENTS.md`.
 4. **Chạy Baseline đầy đủ đầu tiên — PlantDoc 1 seed trên tập `val` (cần người dùng duyệt ước tính thời gian/units trước):**
    - Giả thuyết đã đăng ký trong `hypotheses.md`: **H1** và **H2**.
    - Đặt `SMOKE_TEST = False, EVAL_TEST = False, RESUME = True`, chạy `PlantDoc` (`seed = 42`, 30 ep detector / 25 ep classifier) và lưu `val` metrics + thời gian + commit hash vào `experiments.md`.

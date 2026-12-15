@@ -27,8 +27,8 @@
 - Bộ có khung là vết bệnh kiểm tra bài toán "tìm vết bệnh -> phân loại", không phải "tìm lá -> phân loại".
   Trong bài phải báo cáo tách riêng.
 - Kiểm tra chống rò rỉ hiện chỉ so đường dẫn file. Cần thêm perceptual hash. Chưa được ghi "0% leakage".
-- Cần xác minh: trích dẫn, DOI, giấy phép của từng bộ. DOI CoffeeLeaf-CO (zenodo.19931903) khác số
-  bản ghi trong link tải (records/24691602).
+- Đã xác minh trích dẫn, DOI, giấy phép của cả 3 bộ trong `literature.md` (`10.5281/zenodo.19931903` là
+  Concept DOI, còn `10.5281/zenodo.24691602` là Version DOI của bản `v2.1.0` đang tải).
 - Kiểm tra chéo dữ liệu: tuỳ chọn, chỉ giữa PlantDoc và TomatoVillage trên lớp chung.
 
 ## 4. PHẢI SỬA trước khi train thật

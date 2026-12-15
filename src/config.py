@@ -18,7 +18,6 @@ DEFAULT_LOCAL_WORK_DIR = "/content/two_stage_benchmark"
 SYMLINK_ITEMS = [
     "AGENTS.md",
     "RESEARCH_PLAN.md",
-    "EXPERIMENTS.md",
     "experiments.md",
     "requirement.md",
     "hypotheses.md",
