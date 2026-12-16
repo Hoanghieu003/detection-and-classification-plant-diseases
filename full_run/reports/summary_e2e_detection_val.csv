@@ -1,0 +1,4 @@
+Dataset,Test_Subset,Model,Params (M),Base GFLOPs,GFLOPs/Box,Boxes/Img (Op),GFLOPs (Op),GFLOPs (Eval),Lat Op (ms),Lat Eval (ms),mAP@50 (%),mAP@50 95%CI,mAP@50:95 (%),Agn.AP@50 (%),Loc.Rec@50 (%),Matched Acc (%),Matched Macro-F1 (%),E2E GT Correct (%)
+PlantDoc,VAL,1-Stage YOLO12n,2.59,7.4,0.0,4.51,7.4,7.4,16.2,17.0,53.08,"[49.8, 59.1]",37.22,68.9,71.98,78.71,72.59,56.66
+PlantDoc,VAL,1-Stage YOLO12s,9.26,23.23,0.0,4.26,23.23,23.23,16.5,17.1,55.88,"[52.1, 61.6]",39.26,70.11,71.36,80.37,75.2,57.35
+PlantDoc,VAL,2-Stage (YOLO12n + EffNet-B0),6.63,7.36,0.769,4.73,11.01,36.19,45.5,137.3,48.66,"[45.2, 54.3]",34.06,72.38,77.71,71.41,68.05,55.5

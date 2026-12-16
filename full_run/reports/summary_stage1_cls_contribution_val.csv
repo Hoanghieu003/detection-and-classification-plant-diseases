@@ -1,0 +1,2 @@
+Dataset,N_Imgs,Whole-Image Acc (%),2-Stage Acc (%),Delta Acc (pp),Oracle GT Acc (%),Whole-Image Macro-F1 (%),2-Stage Macro-F1 (%),Delta F1 (pp),Img-McNemar p-val
+PlantDoc,350,66.0,70.86,4.86,72.86,64.28,69.13,4.85,0.09295

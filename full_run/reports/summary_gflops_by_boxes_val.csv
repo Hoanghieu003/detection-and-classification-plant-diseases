@@ -1,0 +1,2 @@
+Dataset,1S-YOLO12n,1S-YOLO12s,2S-Base(S1),2S-PerBox(S2),Avg K (Op),P95 K (Op),2S@AvgK,2S@P95K,2S@K=5,2S@K=10,2S@K=20,BreakEven K*(vs 12s)
+PlantDoc,7.4,23.228,7.365,0.769,4.73,15.45,11.01,19.25,11.21,15.06,22.75,20.62
