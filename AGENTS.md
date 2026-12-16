@@ -41,6 +41,8 @@
 
 ## Quy tắc tạm dừng để Review (STOP TRIGGERS)
 
+> **Cấu hình model cho `reviewer-2`:** Skill `reviewer-2` (`.agent/skills/reviewer-2/SKILL.md`) được cấu hình cố định `model: claude-opus-5-5-high` trên Google Drive để phản biện độc lập. Khi kích hoạt `reviewer-2`, cần chạy trên model `claude-opus-5-5-high` (nếu phiên `agy` hiện tại đang dùng model khác, cần chuyển model trước khi chạy phản biện chính thức).
+
 Dừng lại, KHÔNG tự chạy thực nghiệm tiếp và thông báo cho người dùng kích hoạt skill \`reviewer-2\` nếu xảy ra một trong các điều kiện sau:
 
 1\. Vừa hoàn thành Baseline đầu tiên.

@@ -1,5 +1,6 @@
 ---
 name: reviewer-2
+model: claude-opus-5-5-high
 description: "Đóng vai Reviewer #2 khắt khe để phản biện độc lập code thực nghiệm, data leakage, tính công bằng của baseline, ablation study và tính mới của bài nghiên cứu ML/AI. Dùng khi người dùng yêu cầu review thực nghiệm, soi lỗi nghiên cứu, phản biện kết quả hoặc chấm thử trước khi viết bài."
 ---
 

@@ -21,7 +21,9 @@ weights/
 
 # Large generated plots / binary artifacts (keep lightweight CSV/JSON metrics tracked or ignored as needed)
 smoke_test/reports/*.png
+smoke_test/reports/**/*.png
 full_run/reports/*.png
+full_run/reports/**/*.png
 
 # Python / Jupyter / OS caches & temp files
 __pycache__/

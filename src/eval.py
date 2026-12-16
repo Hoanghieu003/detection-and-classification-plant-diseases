@@ -146,9 +146,11 @@ def infer_two_stage_raw_cache(
     s1_iou: float = 0.60,
     max_det: int = 100,
     cls_batch: int = 64,
+    alpha: float = 0.5,
+    include_decode_in_timing: bool = True,
     device: Optional[str] = None,
 ) -> Tuple[List[Dict[str, Any]], float]:
-    """Run Stage 1 (same `conf=0.001` as 1-Stage) -> crop -> Stage 2, excluding disk I/O."""
+    """Run Stage 1 (same `conf=0.001` as 1-Stage) -> crop -> Stage 2 (+ fusion/NMS), excluding disk I/O."""
     dev = device or get_device()
     _, eval_tf = get_cls_transforms(cls_imgsz)
     cache: List[Dict[str, Any]] = []
@@ -187,6 +189,19 @@ def infer_two_stage_raw_cache(
                 cls_batch=cls_batch,
                 device=dev,
             )
+            if include_decode_in_timing:
+                top1_cls = probs.argmax(axis=1)
+                top1_p = probs[np.arange(len(boxes)), top1_cls]
+                fused = (np.clip(s_det, 1e-6, 1.0) ** alpha) * (
+                    np.clip(top1_p, 1e-6, 1.0) ** (1.0 - alpha)
+                )
+                keep_thr = fused >= s1_conf
+                if np.any(keep_thr):
+                    cb = torch.from_numpy(boxes[keep_thr].astype(np.float32))
+                    cs = torch.from_numpy(fused[keep_thr].astype(np.float32))
+                    cl = torch.from_numpy(top1_cls[keep_thr].astype(np.int64))
+                    max_coord = cb.max() + 1.0
+                    _ = tv_nms(cb + cl.float()[:, None] * max_coord, cs, s1_iou)[:max_det]
         else:
             boxes = np.zeros((0, 4), dtype=np.float32)
             s_det = np.zeros((0,), dtype=np.float32)
@@ -316,6 +331,8 @@ def decode_two_stage_predictions(
                 "image_id": img_id,
                 "boxes": np.zeros((0, 4), dtype=np.float32),
                 "scores": np.zeros((0,), dtype=np.float32),
+                "joint_scores": np.zeros((0,), dtype=np.float32),
+                "p_cls": np.zeros((0,), dtype=np.float32),
                 "labels": np.zeros((0,), dtype=np.int64),
                 "s_det": np.zeros((0,), dtype=np.float32),
             }
@@ -328,12 +345,15 @@ def decode_two_stage_predictions(
         top1_score = (np.clip(s_det, 1e-6, 1.0) ** alpha) * (
             np.clip(top1_p, 1e-6, 1.0) ** (1.0 - alpha)
         )
+        joint_score = np.clip(s_det, 1e-6, 1.0) * np.clip(top1_p, 1e-6, 1.0)
         order1 = np.argsort(-top1_score)
         preds_top1.append(
             {
                 "image_id": img_id,
                 "boxes": boxes[order1],
                 "scores": top1_score[order1].astype(np.float32),
+                "joint_scores": joint_score[order1].astype(np.float32),
+                "p_cls": top1_p[order1].astype(np.float32),
                 "labels": top1_cls[order1].astype(np.int64),
                 "s_det": s_det[order1].astype(np.float32),
                 "probs": probs[order1].astype(np.float32),
@@ -647,6 +667,39 @@ def paired_image_bootstrap_map50(
 # ------------------------------------------------------------------------------
 # 3. ERROR DECOMPOSITION, ORACLE GT & IMAGE-LEVEL ABLATION
 # ------------------------------------------------------------------------------
+def _greedy_match_by_iou(
+    gt_boxes: torch.Tensor,
+    pred_boxes: torch.Tensor,
+    iou_thr: float = 0.50,
+    gt_labels: Optional[np.ndarray] = None,
+    pred_labels: Optional[np.ndarray] = None,
+    require_same_class: bool = False,
+) -> List[Tuple[int, int, float]]:
+    """Deterministic one-to-one greedy matching sorted by descending IoU."""
+    if len(gt_boxes) == 0 or len(pred_boxes) == 0:
+        return []
+    ious = box_iou(gt_boxes, pred_boxes).numpy()
+    g_idxs, p_idxs = np.where(ious >= iou_thr)
+    pairs: List[Tuple[float, int, int]] = []
+    for g_i, p_i in zip(g_idxs.tolist(), p_idxs.tolist()):
+        if require_same_class and gt_labels is not None and pred_labels is not None:
+            if int(gt_labels[g_i]) != int(pred_labels[p_i]):
+                continue
+        pairs.append((float(ious[g_i, p_i]), g_i, p_i))
+    pairs.sort(key=lambda x: (-x[0], x[1], x[2]))
+
+    used_g: Set[int] = set()
+    used_p: Set[int] = set()
+    matches: List[Tuple[int, int, float]] = []
+    for iou_val, g_i, p_i in pairs:
+        if g_i in used_g or p_i in used_p:
+            continue
+        used_g.add(g_i)
+        used_p.add(p_i)
+        matches.append((g_i, p_i, iou_val))
+    return matches
+
+
 def evaluate_error_decomposition(
     gt_records: List[Dict[str, Any]],
     preds_top1: List[Dict[str, Any]],
@@ -654,64 +707,74 @@ def evaluate_error_decomposition(
     conf_thr: float = 0.20,
     iou_thr: float = 0.50,
 ) -> Dict[str, Any]:
-    """Decompose localization recall vs matched-box classification accuracy & Macro-F1."""
+    """Decompose localization recall vs matched-box classification & fair joint-prob E2E F1.
+
+    Uses `joint_scores = s_det * p_cls` (for 2-Stage) and `scores` (for 1-Stage) at `conf_thr`
+    as the unified operating set (`keep_op`) for BOTH localization/classification matching AND
+    E2E Precision/Recall/F1, matched 1-to-1 by descending IoU. Also tracks raw Stage 1 box counts
+    (`s_det >= conf_thr`) for K-dependent GFLOPs and raw Stage 1 localization recall.
+    """
     total_gt = 0
     localized_gt = 0
     matched_gt_labels: List[int] = []
     matched_pred_labels: List[int] = []
     e2e_gt_correct_cnt = 0
     e2e_tp, e2e_fp, e2e_fn = 0, 0, 0
+
+    s1_localized_gt = 0
+    s1_matched_gt_labels: List[int] = []
+    s1_matched_pred_labels: List[int] = []
     boxes_per_img_op: List[int] = []
+    boxes_per_img_e2e: List[int] = []
 
     for rec, pr in zip(gt_records, preds_top1):
         gt_boxes = torch.tensor(rec["boxes"], dtype=torch.float32)
         gt_labels = rec["labels"]
         total_gt += len(gt_boxes)
 
+        # Raw Stage 1 operating count (for GFLOPs vs K) and raw Stage 1 localization recall
         det_scores = pr.get("s_det", pr["scores"])
-        keep_loc = det_scores >= conf_thr
-        boxes_per_img_op.append(int(np.sum(keep_loc)))
-        p_boxes = torch.tensor(pr["boxes"][keep_loc], dtype=torch.float32)
-        p_labels = pr["labels"][keep_loc]
+        keep_s1 = det_scores >= conf_thr
+        boxes_per_img_op.append(int(np.sum(keep_s1)))
+        s1_boxes = torch.tensor(pr["boxes"][keep_s1], dtype=torch.float32)
+        s1_labels = pr["labels"][keep_s1]
+        for g_i, p_i, _ in _greedy_match_by_iou(gt_boxes, s1_boxes, iou_thr=iou_thr):
+            s1_localized_gt += 1
+            s1_matched_gt_labels.append(int(gt_labels[g_i]))
+            s1_matched_pred_labels.append(int(s1_labels[p_i]))
 
-        if len(gt_boxes) > 0 and len(p_boxes) > 0:
-            ious = box_iou(gt_boxes, p_boxes).numpy()
-            used_pred = set()
-            for g_i in range(len(gt_boxes)):
-                best_p = int(np.argmax(ious[g_i]))
-                best_iou = float(ious[g_i, best_p])
-                if best_iou >= iou_thr and best_p not in used_pred:
-                    used_pred.add(best_p)
-                    localized_gt += 1
-                    matched_gt_labels.append(int(gt_labels[g_i]))
-                    matched_pred_labels.append(int(p_labels[best_p]))
-                    if int(p_labels[best_p]) == int(gt_labels[g_i]):
-                        e2e_gt_correct_cnt += 1
+        # Unified fair operating set: joint probability P(obj, c) >= conf_thr
+        op_scores = pr.get("joint_scores", pr["scores"])
+        keep_op = op_scores >= conf_thr
+        boxes_per_img_e2e.append(int(np.sum(keep_op)))
+        p_boxes = torch.tensor(pr["boxes"][keep_op], dtype=torch.float32)
+        p_labels = pr["labels"][keep_op]
 
-        keep_e2e = pr["scores"] >= conf_thr
-        e_boxes = torch.tensor(pr["boxes"][keep_e2e], dtype=torch.float32)
-        e_labels = pr["labels"][keep_e2e]
+        # Class-agnostic 1-to-1 matching (descending IoU) on unified `keep_op`
+        for g_i, p_i, _ in _greedy_match_by_iou(gt_boxes, p_boxes, iou_thr=iou_thr):
+            localized_gt += 1
+            matched_gt_labels.append(int(gt_labels[g_i]))
+            matched_pred_labels.append(int(p_labels[p_i]))
+            if int(p_labels[p_i]) == int(gt_labels[g_i]):
+                e2e_gt_correct_cnt += 1
+
+        # Class-aware 1-to-1 matching (descending IoU) on the SAME unified `keep_op`
         if len(gt_boxes) == 0:
-            e2e_fp += len(e_boxes)
-        elif len(e_boxes) == 0:
+            e2e_fp += len(p_boxes)
+        elif len(p_boxes) == 0:
             e2e_fn += len(gt_boxes)
         else:
-            ious_e = box_iou(e_boxes, gt_boxes).numpy()
-            matched_g = set()
-            tp_img = 0
-            for p_i in range(len(e_boxes)):
-                best_g, best_v = -1, 0.0
-                for g_i in range(len(gt_boxes)):
-                    if g_i in matched_g or int(e_labels[p_i]) != int(gt_labels[g_i]):
-                        continue
-                    if ious_e[p_i, g_i] > best_v:
-                        best_v = float(ious_e[p_i, g_i])
-                        best_g = g_i
-                if best_g >= 0 and best_v >= iou_thr:
-                    matched_g.add(best_g)
-                    tp_img += 1
+            cls_matches = _greedy_match_by_iou(
+                gt_boxes,
+                p_boxes,
+                iou_thr=iou_thr,
+                gt_labels=gt_labels,
+                pred_labels=p_labels,
+                require_same_class=True,
+            )
+            tp_img = len(cls_matches)
             e2e_tp += tp_img
-            e2e_fp += len(e_boxes) - tp_img
+            e2e_fp += len(p_boxes) - tp_img
             e2e_fn += len(gt_boxes) - tp_img
 
     loc_recall = localized_gt / max(1, total_gt)
@@ -723,17 +786,34 @@ def evaluate_error_decomposition(
         if matched_gt_labels
         else 0.0
     )
+    s1_loc_recall = s1_localized_gt / max(1, total_gt)
+    s1_matched_acc = (
+        accuracy_score(s1_matched_gt_labels, s1_matched_pred_labels)
+        if s1_matched_gt_labels
+        else 0.0
+    )
+    s1_matched_f1 = (
+        f1_score(s1_matched_gt_labels, s1_matched_pred_labels, average="macro", zero_division=0)
+        if s1_matched_gt_labels
+        else 0.0
+    )
     e2e_prec = e2e_tp / max(1, e2e_tp + e2e_fp)
     e2e_rec = e2e_tp / max(1, e2e_tp + e2e_fn)
     e2e_f1 = 2 * e2e_prec * e2e_rec / max(1e-9, e2e_prec + e2e_rec)
     e2e_gt_correct = e2e_gt_correct_cnt / max(1, total_gt)
 
     b_arr = np.asarray(boxes_per_img_op, dtype=np.float64) if boxes_per_img_op else np.zeros(1)
+    b_e2e_arr = (
+        np.asarray(boxes_per_img_e2e, dtype=np.float64) if boxes_per_img_e2e else np.zeros(1)
+    )
     return {
         "total_gt": int(total_gt),
         "loc_recall@50": float(loc_recall),
         "matched_top1_acc": float(matched_acc),
         "matched_macro_f1": float(matched_f1),
+        "s1_loc_recall@50": float(s1_loc_recall),
+        "s1_matched_top1_acc": float(s1_matched_acc),
+        "s1_matched_macro_f1": float(s1_matched_f1),
         "e2e_gt_correct_rate": float(e2e_gt_correct),
         "e2e_precision": float(e2e_prec),
         "e2e_recall": float(e2e_rec),
@@ -741,7 +821,36 @@ def evaluate_error_decomposition(
         "avg_boxes_op": float(np.mean(b_arr)),
         "median_boxes_op": float(np.median(b_arr)),
         "p95_boxes_op": float(np.percentile(b_arr, 95)),
+        "avg_boxes_e2e_op": float(np.mean(b_e2e_arr)),
     }
+
+
+def find_best_operating_threshold(
+    gt_records: List[Dict[str, Any]],
+    preds_top1: List[Dict[str, Any]],
+    num_classes: int,
+    iou_thr: float = 0.50,
+    thr_grid: Optional[Sequence[float]] = None,
+) -> Dict[str, float]:
+    """Sweep operating joint-score threshold strictly on VAL to maximize E2E F1."""
+    grid = (
+        [float(t) for t in thr_grid]
+        if thr_grid is not None
+        else [round(float(t), 4) for t in np.linspace(0.05, 0.70, 27)]
+    )
+    best = {"best_thr": 0.20, "e2e_f1": -1.0, "e2e_precision": 0.0, "e2e_recall": 0.0}
+    for thr in grid:
+        res = evaluate_error_decomposition(
+            gt_records, preds_top1, num_classes, conf_thr=thr, iou_thr=iou_thr
+        )
+        if res["e2e_f1"] > best["e2e_f1"]:
+            best = {
+                "best_thr": float(thr),
+                "e2e_f1": float(res["e2e_f1"]),
+                "e2e_precision": float(res["e2e_precision"]),
+                "e2e_recall": float(res["e2e_recall"]),
+            }
+    return best
 
 
 def mcnemar_image_level(correct_a, correct_b) -> Tuple[float, int, int]:
@@ -796,6 +905,28 @@ def evaluate_oracle_gt_crops(
     }
 
 
+def _aggregate_one_stage_image_pred(
+    pred_item: Optional[Dict[str, Any]],
+    num_classes: int,
+    op_conf_thr: float = 0.20,
+) -> int:
+    """Aggregate 1-Stage YOLO box detections into a single image-level class prediction."""
+    if pred_item is None or len(pred_item["boxes"]) == 0:
+        return -1
+    scores = pred_item["scores"]
+    labels = pred_item["labels"]
+    keep = scores >= op_conf_thr
+    if not np.any(keep):
+        keep = np.zeros(len(scores), dtype=bool)
+        keep[int(np.argmax(scores))] = True
+    votes = np.zeros(num_classes, dtype=np.float64)
+    for sc, lbl in zip(scores[keep], labels[keep]):
+        c = int(lbl)
+        if 0 <= c < num_classes:
+            votes[c] += float(sc)
+    return int(np.argmax(votes))
+
+
 def evaluate_image_level_classification_ablation(
     ds_root: str,
     whole_cls: torch.nn.Module,
@@ -807,8 +938,11 @@ def evaluate_image_level_classification_ablation(
     pad_ratio: float = 0.08,
     eval_split: str = "val",
     device: Optional[str] = None,
+    p1n_top1: Optional[List[Dict[str, Any]]] = None,
+    p1s_top1: Optional[List[Dict[str, Any]]] = None,
+    op_conf_thr: float = 0.20,
 ) -> Optional[Dict[str, Any]]:
-    """Quantify Stage 1 cropping contribution vs Whole-Image classifier on single-disease images."""
+    """Quantify Stage 1 cropping contribution vs Whole-Image and 1-Stage A/B on single-disease images."""
     dev = device or get_device()
     wi_manifest_path = os.path.join(ds_root, "whole_image_cls", f"{eval_split}_manifest.json")
     with open(wi_manifest_path, "r", encoding="utf-8") as f:
@@ -821,8 +955,11 @@ def evaluate_image_level_classification_ablation(
 
     _, eval_tf = get_cls_transforms(cls_imgsz)
     cache_by_id = {c["image_id"]: c for c in s2_eval_cache}
+    p1n_by_id = {p["image_id"]: p for p in p1n_top1} if p1n_top1 is not None else {}
+    p1s_by_id = {p["image_id"]: p for p in p1s_top1} if p1s_top1 is not None else {}
 
     y_true, pred_whole, pred_2stage, pred_oracle = [], [], [], []
+    pred_1n, pred_1s = [], []
     whole_cls.eval()
     stage2_cls.eval()
 
@@ -841,11 +978,24 @@ def evaluate_image_level_classification_ablation(
             p_whole = torch.softmax(whole_cls(inp_whole).float(), dim=1)[0].cpu().numpy()
         pred_whole.append(int(np.argmax(p_whole)))
 
+        if p1n_top1 is not None:
+            pred_1n.append(
+                _aggregate_one_stage_image_pred(
+                    p1n_by_id.get(rec["image_id"]), num_classes, op_conf_thr=op_conf_thr
+                )
+            )
+        if p1s_top1 is not None:
+            pred_1s.append(
+                _aggregate_one_stage_image_pred(
+                    p1s_by_id.get(rec["image_id"]), num_classes, op_conf_thr=op_conf_thr
+                )
+            )
+
         c_item = cache_by_id[rec["image_id"]]
         if len(c_item["boxes"]) > 0:
             s_det = c_item["s_det"]
             probs = c_item["probs"]
-            keep = s_det >= 0.25
+            keep = s_det >= op_conf_thr
             if not np.any(keep):
                 keep = np.zeros(len(s_det), dtype=bool)
                 keep[int(np.argmax(s_det))] = True
@@ -878,25 +1028,64 @@ def evaluate_image_level_classification_ablation(
     pred_2stage_arr = np.array(pred_2stage)
     pred_oracle_arr = np.array(pred_oracle)
 
+    labels_eval = sorted(set(y_true_arr.tolist()))
     p_val, n01, n10 = mcnemar_image_level(pred_whole_arr == y_true_arr, pred_2stage_arr == y_true_arr)
-    return {
+    out: Dict[str, Any] = {
         "num_images": int(len(y_true_arr)),
+        "op_conf_thr": float(op_conf_thr),
         "whole_image_acc": float(accuracy_score(y_true_arr, pred_whole_arr)),
         "whole_image_macro_f1": float(
-            f1_score(y_true_arr, pred_whole_arr, average="macro", zero_division=0)
+            f1_score(y_true_arr, pred_whole_arr, labels=labels_eval, average="macro", zero_division=0)
         ),
         "two_stage_acc": float(accuracy_score(y_true_arr, pred_2stage_arr)),
         "two_stage_macro_f1": float(
-            f1_score(y_true_arr, pred_2stage_arr, average="macro", zero_division=0)
+            f1_score(y_true_arr, pred_2stage_arr, labels=labels_eval, average="macro", zero_division=0)
         ),
         "oracle_gt_acc": float(accuracy_score(y_true_arr, pred_oracle_arr)),
         "oracle_gt_macro_f1": float(
-            f1_score(y_true_arr, pred_oracle_arr, average="macro", zero_division=0)
+            f1_score(y_true_arr, pred_oracle_arr, labels=labels_eval, average="macro", zero_division=0)
         ),
         "mcnemar_p_whole_vs_2stage": p_val,
         "two_stage_wins": n01,
         "whole_wins": n10,
     }
+    if pred_1n:
+        pred_1n_arr = np.array(pred_1n)
+        p_1n, w_2s_1n, w_1n = mcnemar_image_level(
+            pred_1n_arr == y_true_arr, pred_2stage_arr == y_true_arr
+        )
+        out.update(
+            {
+                "one_stage_n_acc": float(accuracy_score(y_true_arr, pred_1n_arr)),
+                "one_stage_n_macro_f1": float(
+                    f1_score(
+                        y_true_arr, pred_1n_arr, labels=labels_eval, average="macro", zero_division=0
+                    )
+                ),
+                "mcnemar_p_1stage_n_vs_2stage": p_1n,
+                "two_stage_wins_vs_1n": w_2s_1n,
+                "one_stage_n_wins": w_1n,
+            }
+        )
+    if pred_1s:
+        pred_1s_arr = np.array(pred_1s)
+        p_1s, w_2s_1s, w_1s = mcnemar_image_level(
+            pred_1s_arr == y_true_arr, pred_2stage_arr == y_true_arr
+        )
+        out.update(
+            {
+                "one_stage_s_acc": float(accuracy_score(y_true_arr, pred_1s_arr)),
+                "one_stage_s_macro_f1": float(
+                    f1_score(
+                        y_true_arr, pred_1s_arr, labels=labels_eval, average="macro", zero_division=0
+                    )
+                ),
+                "mcnemar_p_1stage_s_vs_2stage": p_1s,
+                "two_stage_wins_vs_1s": w_2s_1s,
+                "one_stage_s_wins": w_1s,
+            }
+        )
+    return out
 
 
 # ------------------------------------------------------------------------------
@@ -977,6 +1166,7 @@ def evaluate_detection_bundle(
     cfg: Dict[str, Any],
     model_specs: Dict[str, Dict[str, float]],
     seed: int = 42,
+    best_op_thrs: Optional[Dict[str, float]] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """Compute COCO mAP, error decomposition & paired image bootstrap on a given GT subset."""
     model_preds_map = {
@@ -993,10 +1183,32 @@ def evaluate_detection_bundle(
     def _pack(name, key, p_coco, p_top1, eval_box_counts):
         spec = model_specs[key]
         coco_m = compute_coco_map(gt_records, p_coco, num_classes, class_agnostic=False)
-        agn_m = compute_coco_map(gt_records, p_top1, num_classes, class_agnostic=True)
+        # Pure localization Agnostic AP@50: use Stage 1 `s_det` for 2-Stage (uncontaminated by Stage 2)
+        p_agn = [
+            {
+                "image_id": p["image_id"],
+                "boxes": p["boxes"],
+                "scores": p.get("s_det", p["scores"]),
+                "labels": p["labels"],
+            }
+            for p in p_top1
+        ]
+        agn_m = compute_coco_map(gt_records, p_agn, num_classes, class_agnostic=True)
         err_m = evaluate_error_decomposition(
             gt_records, p_top1, num_classes, conf_thr=cfg["op_conf_thr"], iou_thr=0.50
         )
+        if best_op_thrs is not None and key in best_op_thrs:
+            b_thr = float(best_op_thrs[key])
+            err_best = evaluate_error_decomposition(
+                gt_records, p_top1, num_classes, conf_thr=b_thr, iou_thr=0.50
+            )
+        else:
+            b_info = find_best_operating_threshold(
+                gt_records, p_top1, num_classes, iou_thr=0.50
+            )
+            b_thr = b_info["best_thr"]
+            err_best = b_info
+
         avg_b_eval = float(np.mean(eval_box_counts)) if len(eval_box_counts) > 0 else 0.0
         avg_b_op = err_m["avg_boxes_op"]
         p95_b_op = err_m["p95_boxes_op"]
@@ -1010,6 +1222,7 @@ def evaluate_detection_bundle(
             "avg_boxes_op": round(avg_b_op, 2),
             "median_boxes_op": round(err_m["median_boxes_op"], 2),
             "p95_boxes_op": round(p95_b_op, 2),
+            "avg_boxes_e2e_op": round(err_m["avg_boxes_e2e_op"], 2),
             "avg_boxes_eval": round(avg_b_eval, 2),
             "gflops_op_mean": round(base_gf + avg_b_op * pb_gf, 2),
             "gflops_op_p95": round(base_gf + p95_b_op * pb_gf, 2),
@@ -1023,10 +1236,19 @@ def evaluate_detection_bundle(
             "mAP50_95": coco_m["mAP50_95"],
             "agnostic_AP50": agn_m["mAP50"],
             "loc_recall@50": err_m["loc_recall@50"],
+            "s1_loc_recall@50": err_m["s1_loc_recall@50"],
             "matched_top1_acc": err_m["matched_top1_acc"],
             "matched_macro_f1": err_m["matched_macro_f1"],
+            "s1_matched_top1_acc": err_m["s1_matched_top1_acc"],
+            "s1_matched_macro_f1": err_m["s1_matched_macro_f1"],
             "e2e_gt_correct_rate": err_m["e2e_gt_correct_rate"],
+            "e2e_precision": err_m["e2e_precision"],
+            "e2e_recall": err_m["e2e_recall"],
             "e2e_f1": err_m["e2e_f1"],
+            "best_op_thr_val": round(b_thr, 4),
+            "e2e_precision_best_thr": float(err_best["e2e_precision"]),
+            "e2e_recall_best_thr": float(err_best["e2e_recall"]),
+            "e2e_f1_best_thr": float(err_best["e2e_f1"]),
             "per_class_AP50": coco_m["per_class_AP50"],
         }
 
@@ -1062,9 +1284,18 @@ def evaluate_official_and_clean_test(
     model_specs: Dict[str, Dict[str, float]],
     duplicates_csv: Optional[str],
     seed: int = 42,
+    best_op_thrs: Optional[Dict[str, float]] = None,
     oracle_clean_fn: Optional[Callable[[List[Dict[str, Any]]], Dict[str, Any]]] = None,
     ablation_clean_fn: Optional[
-        Callable[[List[Dict[str, Any]], List[Dict[str, Any]]], Optional[Dict[str, Any]]]
+        Callable[
+            [
+                List[Dict[str, Any]],
+                List[Dict[str, Any]],
+                List[Dict[str, Any]],
+                List[Dict[str, Any]],
+            ],
+            Optional[Dict[str, Any]],
+        ]
     ] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any], Dict[str, Any]]:
     """Evaluate BOTH Official Test and Clean Test (excluding SHA-256 duplicates) in parallel.
@@ -1084,6 +1315,7 @@ def evaluate_official_and_clean_test(
         cfg,
         model_specs,
         seed=seed,
+        best_op_thrs=best_op_thrs,
     )
 
     clean_gt, excluded_gt, clean_meta = filter_clean_test_records(
@@ -1118,6 +1350,7 @@ def evaluate_official_and_clean_test(
         cfg,
         model_specs,
         seed=seed,
+        best_op_thrs=best_op_thrs,
     )
 
     clean_report = {
@@ -1127,7 +1360,9 @@ def evaluate_official_and_clean_test(
         "paired_bootstrap_map50": clean_boot,
         "oracle_gt_crop_cls": oracle_clean_fn(clean_gt) if oracle_clean_fn else None,
         "image_level_cls_ablation": (
-            ablation_clean_fn(clean_gt, c_s2_cache) if ablation_clean_fn else None
+            ablation_clean_fn(clean_gt, c_s2_cache, c_p1n_top1, c_p1s_top1)
+            if ablation_clean_fn
+            else None
         ),
     }
     return official_det, official_boot, clean_report
@@ -1149,8 +1384,11 @@ def _det_results_to_df(det_results: List[Dict[str, Any]]) -> pd.DataFrame:
                 "mAP@50": round(r["mAP50"] * 100, 2),
                 "95%CI": f"[{r['map50_ci95_low']*100:.1f},{r['map50_ci95_high']*100:.1f}]",
                 "mAP@50:95": round(r["mAP50_95"] * 100, 2),
+                "Agn.AP@50": round(r.get("agnostic_AP50", 0.0) * 100, 2),
                 "Loc.Rec@50": round(r["loc_recall@50"] * 100, 2),
                 "Matched F1": round(r["matched_macro_f1"] * 100, 2),
+                "E2E F1": round(r.get("e2e_f1", 0.0) * 100, 2),
+                "E2E F1@Best": round(r.get("e2e_f1_best_thr", r.get("e2e_f1", 0.0)) * 100, 2),
             }
             for r in det_results
         ]
@@ -1199,6 +1437,16 @@ def print_dataset_summary(summary: Dict[str, Any]) -> None:
             f"   • Whole-Image (No Stage 1): Acc={abl['whole_image_acc']*100:.2f}% | "
             f"Macro-F1={abl['whole_image_macro_f1']*100:.2f}%"
         )
+        if "one_stage_n_acc" in abl:
+            print(
+                f"   • 1-Stage YOLO12n (Vote)  : Acc={abl['one_stage_n_acc']*100:.2f}% | "
+                f"Macro-F1={abl['one_stage_n_macro_f1']*100:.2f}%"
+            )
+        if "one_stage_s_acc" in abl:
+            print(
+                f"   • 1-Stage YOLO12s (Vote)  : Acc={abl['one_stage_s_acc']*100:.2f}% | "
+                f"Macro-F1={abl['one_stage_s_macro_f1']*100:.2f}%"
+            )
         print(
             f"   • 2-Stage (Stage 1+2)     : Acc={abl['two_stage_acc']*100:.2f}% | "
             f"Macro-F1={abl['two_stage_macro_f1']*100:.2f}%"
@@ -1208,9 +1456,14 @@ def print_dataset_summary(summary: Dict[str, Any]) -> None:
             f"Macro-F1={abl['oracle_gt_macro_f1']*100:.2f}%"
         )
         print(
-            f"   • Image-level McNemar     : p={abl['mcnemar_p_whole_vs_2stage']:.4g} "
+            f"   • Image-level McNemar (W vs 2S): p={abl['mcnemar_p_whole_vs_2stage']:.4g} "
             f"(2S wins={abl['two_stage_wins']}, Whole wins={abl['whole_wins']})"
         )
+        if "mcnemar_p_1stage_s_vs_2stage" in abl:
+            print(
+                f"   • Image-level McNemar (1S-s vs 2S): p={abl['mcnemar_p_1stage_s_vs_2stage']:.4g} "
+                f"(2S wins={abl['two_stage_wins_vs_1s']}, 1S-s wins={abl['one_stage_s_wins']})"
+            )
 
     clean = summary.get("clean_test_evaluation")
     if clean and not clean.get("identical_to_official", True) and clean.get("excluded_count", 0) > 0:
@@ -1242,6 +1495,7 @@ def run_full_benchmark_experiment(
     smoke_test: bool = True,
     duplicates_csv: Optional[str] = None,
     device: Optional[str] = None,
+    recompute_eval: bool = False,
 ) -> Dict[str, Any]:
     """Run all 5 benchmark configurations (A, B, C, W, E) on 1 dataset with full RESUME support.
 
@@ -1253,7 +1507,7 @@ def run_full_benchmark_experiment(
     dup_csv = duplicates_csv or paths.duplicates_csv
     out_json = os.path.join(paths.reports_dir, f"{ds_name}_results_{eval_split}.json")
 
-    if resume and os.path.exists(out_json):
+    if resume and not recompute_eval and os.path.exists(out_json):
         try:
             with open(out_json, "r", encoding="utf-8") as f:
                 cached = json.load(f)
@@ -1412,7 +1666,7 @@ def run_full_benchmark_experiment(
         f"\n🔧 Tinh chỉnh alpha (s_det^alpha * p_cls^(1-alpha)) trên VAL "
         f"(topk={cfg['topk_per_box']}, conf={cfg['eval_conf_thr']})..."
     )
-    s2_val_cache, _ = infer_two_stage_raw_cache(
+    s2_val_cache, lat_eval_2s_val = infer_two_stage_raw_cache(
         best_s1,
         stage2_cls,
         val_gt,
@@ -1424,6 +1678,8 @@ def run_full_benchmark_experiment(
         s1_iou=cfg["eval_iou_thr"],
         max_det=cfg["eval_max_det"],
         cls_batch=cfg["cls_batch"],
+        alpha=0.5,
+        include_decode_in_timing=True,
         device=dev,
     )
     best_alpha, best_val_map = 0.5, -1.0
@@ -1463,20 +1719,25 @@ def run_full_benchmark_experiment(
         max_det=cfg["eval_max_det"],
         device=dev,
     )
-    s2_eval_cache, lat_eval_2s = infer_two_stage_raw_cache(
-        best_s1,
-        stage2_cls,
-        eval_gt,
-        num_classes,
-        det_imgsz=cfg["det_imgsz"],
-        cls_imgsz=cfg["cls_imgsz"],
-        pad_ratio=cfg["pad_ratio"],
-        s1_conf=cfg["eval_conf_thr"],
-        s1_iou=cfg["eval_iou_thr"],
-        max_det=cfg["eval_max_det"],
-        cls_batch=cfg["cls_batch"],
-        device=dev,
-    )
+    if eval_test:
+        s2_eval_cache, lat_eval_2s = infer_two_stage_raw_cache(
+            best_s1,
+            stage2_cls,
+            eval_gt,
+            num_classes,
+            det_imgsz=cfg["det_imgsz"],
+            cls_imgsz=cfg["cls_imgsz"],
+            pad_ratio=cfg["pad_ratio"],
+            s1_conf=cfg["eval_conf_thr"],
+            s1_iou=cfg["eval_iou_thr"],
+            max_det=cfg["eval_max_det"],
+            cls_batch=cfg["cls_batch"],
+            alpha=best_alpha,
+            include_decode_in_timing=True,
+            device=dev,
+        )
+    else:
+        s2_eval_cache, lat_eval_2s = s2_val_cache, lat_eval_2s_val
     p2s_coco, p2s_top1 = decode_two_stage_predictions(
         s2_eval_cache,
         alpha=best_alpha,
@@ -1485,6 +1746,46 @@ def run_full_benchmark_experiment(
         iou_thr=cfg["eval_iou_thr"],
         max_det=cfg["eval_max_det"],
     )
+
+    # Tune per-model optimal E2E operating threshold strictly on VAL (never on TEST)
+    if eval_test:
+        _, p1n_val_top1, _ = infer_one_stage(
+            best_1s_n,
+            val_gt,
+            imgsz=cfg["det_imgsz"],
+            conf_thr=cfg["eval_conf_thr"],
+            iou_thr=cfg["eval_iou_thr"],
+            max_det=cfg["eval_max_det"],
+            device=dev,
+        )
+        _, p1s_val_top1, _ = infer_one_stage(
+            best_1s_s,
+            val_gt,
+            imgsz=cfg["det_imgsz"],
+            conf_thr=cfg["eval_conf_thr"],
+            iou_thr=cfg["eval_iou_thr"],
+            max_det=cfg["eval_max_det"],
+            device=dev,
+        )
+        _, p2s_val_top1 = decode_two_stage_predictions(
+            s2_val_cache,
+            alpha=best_alpha,
+            topk_per_box=cfg["topk_per_box"],
+            score_thr=cfg["eval_conf_thr"],
+            iou_thr=cfg["eval_iou_thr"],
+            max_det=cfg["eval_max_det"],
+        )
+        best_op_thrs = {
+            "1stage_n": find_best_operating_threshold(val_gt, p1n_val_top1, num_classes)["best_thr"],
+            "1stage_s": find_best_operating_threshold(val_gt, p1s_val_top1, num_classes)["best_thr"],
+            "2stage": find_best_operating_threshold(val_gt, p2s_val_top1, num_classes)["best_thr"],
+        }
+    else:
+        best_op_thrs = {
+            "1stage_n": find_best_operating_threshold(val_gt, p1n_top1, num_classes)["best_thr"],
+            "1stage_s": find_best_operating_threshold(val_gt, p1s_top1, num_classes)["best_thr"],
+            "2stage": find_best_operating_threshold(val_gt, p2s_top1, num_classes)["best_thr"],
+        }
 
     lat_op_1n = benchmark_operating_latency_1stage(
         best_1s_n,
@@ -1551,7 +1852,7 @@ def run_full_benchmark_experiment(
     oracle_fn = lambda subset_gt: evaluate_oracle_gt_crops(
         s2_root, eval_split, stage2_cls, subset_gt, cfg, device=dev, restrict_to_eval_gt=True
     )
-    ablation_fn = lambda subset_gt, subset_s2: evaluate_image_level_classification_ablation(
+    ablation_fn = lambda subset_gt, subset_s2, subset_1n, subset_1s: evaluate_image_level_classification_ablation(
         ds_root,
         whole_cls,
         stage2_cls,
@@ -1562,6 +1863,9 @@ def run_full_benchmark_experiment(
         pad_ratio=cfg["pad_ratio"],
         eval_split=eval_split,
         device=dev,
+        p1n_top1=subset_1n,
+        p1s_top1=subset_1s,
+        op_conf_thr=cfg["op_conf_thr"],
     )
 
     if eval_test:
@@ -1580,6 +1884,7 @@ def run_full_benchmark_experiment(
             model_specs,
             duplicates_csv=dup_csv,
             seed=seed,
+            best_op_thrs=best_op_thrs,
             oracle_clean_fn=oracle_fn,
             ablation_clean_fn=ablation_fn,
         )
@@ -1597,6 +1902,7 @@ def run_full_benchmark_experiment(
             cfg,
             model_specs,
             seed=seed,
+            best_op_thrs=best_op_thrs,
         )
         clean_test_eval = None
 
@@ -1604,7 +1910,7 @@ def run_full_benchmark_experiment(
     oracle_gt_crop_cls = evaluate_oracle_gt_crops(
         s2_root, eval_split, stage2_cls, eval_gt, cfg, device=dev, restrict_to_eval_gt=smoke_test
     )
-    img_cls_ablation = ablation_fn(eval_gt, s2_eval_cache)
+    img_cls_ablation = ablation_fn(eval_gt, s2_eval_cache, p1n_top1, p1s_top1)
 
     summary: Dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -1612,6 +1918,8 @@ def run_full_benchmark_experiment(
         "seed": int(seed),
         "eval_split": eval_split,
         "eval_test": bool(eval_test),
+        "eval_device": dev,
+        "eval_gpu_name": torch.cuda.get_device_name(0) if dev == "cuda" else "CPU",
         "dataset": ds_name,
         "num_classes": num_classes,
         "class_names": class_names,
@@ -1624,6 +1932,11 @@ def run_full_benchmark_experiment(
             "eval_iou_thr": cfg["eval_iou_thr"],
             "eval_max_det": cfg["eval_max_det"],
             "op_conf_thr": cfg["op_conf_thr"],
+            "e2e_score_parity": "joint_prob_s_det_x_p_cls",
+            "agnostic_ap_score": "s_det_pure",
+            "matching_policy": "greedy_1to1_descending_iou",
+            "decode_included_in_2stage_eval_timing": True,
+            "best_op_thrs_val": best_op_thrs,
             "timing_excludes_disk_io": True,
             "bootstrap_n": cfg["bootstrap_n"],
         },
@@ -1696,9 +2009,15 @@ def generate_multi_benchmark_reports(
                     "mAP@50:95 (%)": round(r["mAP50_95"] * 100, 2),
                     "Agn.AP@50 (%)": round(r["agnostic_AP50"] * 100, 2),
                     "Loc.Rec@50 (%)": round(r["loc_recall@50"] * 100, 2),
+                    "S1 Loc.Rec@50 (%)": round(r.get("s1_loc_recall@50", r["loc_recall@50"]) * 100, 2),
                     "Matched Acc (%)": round(r["matched_top1_acc"] * 100, 2),
                     "Matched Macro-F1 (%)": round(r["matched_macro_f1"] * 100, 2),
                     "E2E GT Correct (%)": round(r["e2e_gt_correct_rate"] * 100, 2),
+                    "E2E Prec (%)": round(r.get("e2e_precision", 0.0) * 100, 2),
+                    "E2E Rec (%)": round(r.get("e2e_recall", 0.0) * 100, 2),
+                    "E2E F1 (%)": round(r.get("e2e_f1", 0.0) * 100, 2),
+                    "Best Op Thr": round(r.get("best_op_thr_val", 0.2), 4),
+                    "E2E F1@BestThr (%)": round(r.get("e2e_f1_best_thr", r.get("e2e_f1", 0.0)) * 100, 2),
                 }
             )
         return rows
@@ -1762,6 +2081,8 @@ def generate_multi_benchmark_reports(
         "Loc.Rec@50 (%)",
         "Matched Acc (%)",
         "Matched Macro-F1 (%)",
+        "E2E F1 (%)",
+        "E2E F1@BestThr (%)",
     ]
     print("\n📌 TRUNG BÌNH TRÊN TOÀN BỘ BỘ DỮ LIỆU (MACRO-AVERAGE ACROSS BENCHMARKS):")
     print(df_det_all.groupby("Model", sort=False)[avg_cols].mean().round(2).to_string())
@@ -1815,7 +2136,7 @@ def generate_multi_benchmark_reports(
                     "Delta mAP@50 (pp)": round(b["delta_obs"] * 100, 2),
                     "95% CI (pp)": f"[{b['ci95_low']*100:+.2f}, {b['ci95_high']*100:+.2f}]",
                     "Bootstrap p-val (2-sided)": f"{b['p_value']:.4g}",
-                    "P(2-Stage > 1-Stage)": f"{b['prob_b_better']*100:.1f}%",
+                    "P(2-Stage > 1-Stage)": f"{b['prob_b_better']*100:.2f}%",
                 }
             )
     df_boot = pd.DataFrame(boot_rows)
@@ -1827,28 +2148,49 @@ def generate_multi_benchmark_reports(
     print("=" * 125)
     print(df_boot.to_string(index=False))
 
-    # Table 4: Image-level Stage 1 contribution
+    # Table 4: Image-level Stage 1 contribution (including 1-Stage A & B controls)
     cls_rows = []
     for res in all_results:
         abl = res.get("image_level_cls_ablation")
         if abl is None:
             continue
-        cls_rows.append(
-            {
-                "Dataset": res["dataset"],
-                "N_Imgs": abl["num_images"],
-                "Whole-Image Acc (%)": round(abl["whole_image_acc"] * 100, 2),
-                "2-Stage Acc (%)": round(abl["two_stage_acc"] * 100, 2),
-                "Delta Acc (pp)": round((abl["two_stage_acc"] - abl["whole_image_acc"]) * 100, 2),
-                "Oracle GT Acc (%)": round(abl["oracle_gt_acc"] * 100, 2),
-                "Whole-Image Macro-F1 (%)": round(abl["whole_image_macro_f1"] * 100, 2),
-                "2-Stage Macro-F1 (%)": round(abl["two_stage_macro_f1"] * 100, 2),
-                "Delta F1 (pp)": round(
-                    (abl["two_stage_macro_f1"] - abl["whole_image_macro_f1"]) * 100, 2
-                ),
-                "Img-McNemar p-val": f"{abl['mcnemar_p_whole_vs_2stage']:.4g}",
-            }
-        )
+        row_cls: Dict[str, Any] = {
+            "Dataset": res["dataset"],
+            "N_Imgs": abl["num_images"],
+            "Whole-Image Acc (%)": round(abl["whole_image_acc"] * 100, 2),
+            "1S-YOLO12n Acc (%)": (
+                round(abl["one_stage_n_acc"] * 100, 2) if "one_stage_n_acc" in abl else None
+            ),
+            "1S-YOLO12s Acc (%)": (
+                round(abl["one_stage_s_acc"] * 100, 2) if "one_stage_s_acc" in abl else None
+            ),
+            "2-Stage Acc (%)": round(abl["two_stage_acc"] * 100, 2),
+            "Delta Acc 2S-W (pp)": round((abl["two_stage_acc"] - abl["whole_image_acc"]) * 100, 2),
+            "Oracle GT Acc (%)": round(abl["oracle_gt_acc"] * 100, 2),
+            "Whole-Image Macro-F1 (%)": round(abl["whole_image_macro_f1"] * 100, 2),
+            "1S-YOLO12n Macro-F1 (%)": (
+                round(abl["one_stage_n_macro_f1"] * 100, 2)
+                if "one_stage_n_macro_f1" in abl
+                else None
+            ),
+            "1S-YOLO12s Macro-F1 (%)": (
+                round(abl["one_stage_s_macro_f1"] * 100, 2)
+                if "one_stage_s_macro_f1" in abl
+                else None
+            ),
+            "2-Stage Macro-F1 (%)": round(abl["two_stage_macro_f1"] * 100, 2),
+            "Delta F1 2S-W (pp)": round(
+                (abl["two_stage_macro_f1"] - abl["whole_image_macro_f1"]) * 100, 2
+            ),
+            "Oracle GT Macro-F1 (%)": round(abl["oracle_gt_macro_f1"] * 100, 2),
+            "McNemar p (W vs 2S)": f"{abl['mcnemar_p_whole_vs_2stage']:.4g}",
+            "McNemar p (1S-s vs 2S)": (
+                f"{abl['mcnemar_p_1stage_s_vs_2stage']:.4g}"
+                if "mcnemar_p_1stage_s_vs_2stage" in abl
+                else ""
+            ),
+        }
+        cls_rows.append(row_cls)
     df_cls_all = pd.DataFrame(cls_rows)
     if len(df_cls_all) > 0:
         df_cls_all.to_csv(
@@ -1928,46 +2270,63 @@ def generate_multi_benchmark_reports(
             plot_cls_rows.append(
                 {
                     "Dataset": row["Dataset"],
-                    "Method": "Whole-Image (No Stage 1)",
+                    "Method": "Whole-Image (W)",
                     "Macro-F1 (%)": row["Whole-Image Macro-F1 (%)"],
                 }
             )
+            if pd.notna(row.get("1S-YOLO12n Macro-F1 (%)")):
+                plot_cls_rows.append(
+                    {
+                        "Dataset": row["Dataset"],
+                        "Method": "1-Stage YOLO12n (A)",
+                        "Macro-F1 (%)": row["1S-YOLO12n Macro-F1 (%)"],
+                    }
+                )
+            if pd.notna(row.get("1S-YOLO12s Macro-F1 (%)")):
+                plot_cls_rows.append(
+                    {
+                        "Dataset": row["Dataset"],
+                        "Method": "1-Stage YOLO12s (B)",
+                        "Macro-F1 (%)": row["1S-YOLO12s Macro-F1 (%)"],
+                    }
+                )
             plot_cls_rows.append(
                 {
                     "Dataset": row["Dataset"],
-                    "Method": "2-Stage (Stage 1 + Stage 2)",
+                    "Method": "2-Stage (C)",
                     "Macro-F1 (%)": row["2-Stage Macro-F1 (%)"],
                 }
             )
-            oracle_f1 = next(
-                r["image_level_cls_ablation"]["oracle_gt_macro_f1"]
-                for r in all_results
-                if r["dataset"] == row["Dataset"]
-            )
             plot_cls_rows.append(
                 {
                     "Dataset": row["Dataset"],
-                    "Method": "Oracle Upper Bound (GT Crop)",
-                    "Macro-F1 (%)": round(oracle_f1 * 100, 2),
+                    "Method": "Oracle GT (E)",
+                    "Macro-F1 (%)": row["Oracle GT Macro-F1 (%)"],
                 }
             )
         df_cls_plot = pd.DataFrame(plot_cls_rows)
+        n_methods = df_cls_plot["Method"].nunique()
+        cls_palette = (
+            ["#ef4444", "#6c757d", "#3b82f6", "#10b981", "#f59e0b"]
+            if n_methods == 5
+            else ["#ef4444", "#10b981", "#f59e0b"]
+        )
         sns.barplot(
             data=df_cls_plot,
             x="Dataset",
             y="Macro-F1 (%)",
             hue="Method",
-            palette=["#ef4444", "#10b981", "#f59e0b"],
+            palette=cls_palette,
             ax=axes[2],
         )
         axes[2].set_title(
-            "(c) Đóng góp Stage 1 cho Phân loại Ảnh\n(Whole-Image vs 2-Stage vs Oracle GT)",
+            "(c) Đóng góp Stage 1 cho Phân loại Ảnh (H2)\n(W vs 1-Stage A/B vs 2-Stage C vs Oracle GT)",
             fontweight="bold",
         )
         axes[2].set_ylim(0, 108)
         for c in axes[2].containers:
-            axes[2].bar_label(c, fmt="%.1f", fontsize=8.5, padding=2)
-        axes[2].legend(title="", fontsize=8.5, loc="lower right")
+            axes[2].bar_label(c, fmt="%.1f", fontsize=8.0, padding=2)
+        axes[2].legend(title="", fontsize=8.0, loc="lower right")
     else:
         axes[2].set_visible(False)
 

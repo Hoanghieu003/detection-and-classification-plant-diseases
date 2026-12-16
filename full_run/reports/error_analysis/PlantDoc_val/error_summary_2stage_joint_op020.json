@@ -1,0 +1,247 @@
+{
+  "model_tag": "2stage_joint_op020",
+  "summary": {
+    "score_mode": "joint",
+    "conf_thr": 0.2,
+    "iou_thr": 0.5,
+    "total_gt_boxes": 1292,
+    "matched_correct": 654,
+    "num_misclassifications": 196,
+    "num_cross_species_misclassifications": 84,
+    "num_intra_species_misclassifications": 112,
+    "cross_species_error_rate": 0.4286,
+    "intra_species_error_rate": 0.5714,
+    "num_false_negatives": 442,
+    "num_false_positives": 382,
+    "num_fp_background": 258,
+    "num_fp_mislocalized": 115,
+    "num_fp_duplicate": 9
+  },
+  "top_confusion_pairs": [
+    {
+      "true_class": "Potato_leaf_late_blight",
+      "pred_class": "Potato_leaf_early_blight",
+      "count": 14
+    },
+    {
+      "true_class": "Tomato_leaf_bacterial_spot",
+      "pred_class": "Tomato_Septoria_leaf_spot",
+      "count": 11
+    },
+    {
+      "true_class": "Tomato_mold_leaf",
+      "pred_class": "Tomato_leaf_yellow_virus",
+      "count": 10
+    },
+    {
+      "true_class": "Tomato_Septoria_leaf_spot",
+      "pred_class": "Tomato_leaf_bacterial_spot",
+      "count": 8
+    },
+    {
+      "true_class": "Tomato_leaf_yellow_virus",
+      "pred_class": "Tomato_leaf_mosaic_virus",
+      "count": 7
+    },
+    {
+      "true_class": "Peach_leaf",
+      "pred_class": "Cherry_leaf",
+      "count": 6
+    },
+    {
+      "true_class": "Potato_leaf_early_blight",
+      "pred_class": "Potato_leaf_late_blight",
+      "count": 5
+    },
+    {
+      "true_class": "Corn_Gray_leaf_spot",
+      "pred_class": "Corn_leaf_blight",
+      "count": 5
+    },
+    {
+      "true_class": "Potato_leaf_early_blight",
+      "pred_class": "Tomato_Early_blight_leaf",
+      "count": 5
+    },
+    {
+      "true_class": "Tomato_Early_blight_leaf",
+      "pred_class": "Tomato_Septoria_leaf_spot",
+      "count": 5
+    },
+    {
+      "true_class": "Tomato_leaf_mosaic_virus",
+      "pred_class": "Tomato_leaf_yellow_virus",
+      "count": 4
+    },
+    {
+      "true_class": "Raspberry_leaf",
+      "pred_class": "Strawberry_leaf",
+      "count": 4
+    },
+    {
+      "true_class": "Apple_Scab_Leaf",
+      "pred_class": "Blueberry_leaf",
+      "count": 4
+    },
+    {
+      "true_class": "Apple_Scab_Leaf",
+      "pred_class": "Tomato_Septoria_leaf_spot",
+      "count": 4
+    },
+    {
+      "true_class": "Corn_rust_leaf",
+      "pred_class": "Corn_leaf_blight",
+      "count": 3
+    },
+    {
+      "true_class": "Tomato_mold_leaf",
+      "pred_class": "Tomato_Septoria_leaf_spot",
+      "count": 3
+    },
+    {
+      "true_class": "Potato_leaf_late_blight",
+      "pred_class": "Tomato_leaf_late_blight",
+      "count": 3
+    },
+    {
+      "true_class": "Blueberry_leaf",
+      "pred_class": "Apple_leaf",
+      "count": 3
+    },
+    {
+      "true_class": "Tomato_leaf_bacterial_spot",
+      "pred_class": "Bell_pepper_leaf_spot",
+      "count": 3
+    },
+    {
+      "true_class": "Cherry_leaf",
+      "pred_class": "Blueberry_leaf",
+      "count": 3
+    }
+  ],
+  "top_species_confusion_pairs": [
+    {
+      "true_species": "tomato",
+      "pred_species": "tomato",
+      "cross_species": false,
+      "count": 75
+    },
+    {
+      "true_species": "potato",
+      "pred_species": "potato",
+      "cross_species": false,
+      "count": 19
+    },
+    {
+      "true_species": "corn",
+      "pred_species": "corn",
+      "cross_species": false,
+      "count": 13
+    },
+    {
+      "true_species": "potato",
+      "pred_species": "tomato",
+      "cross_species": true,
+      "count": 11
+    },
+    {
+      "true_species": "tomato",
+      "pred_species": "potato",
+      "cross_species": true,
+      "count": 6
+    },
+    {
+      "true_species": "peach",
+      "pred_species": "cherry",
+      "cross_species": true,
+      "count": 6
+    },
+    {
+      "true_species": "apple",
+      "pred_species": "tomato",
+      "cross_species": true,
+      "count": 5
+    },
+    {
+      "true_species": "blueberry",
+      "pred_species": "apple",
+      "cross_species": true,
+      "count": 5
+    },
+    {
+      "true_species": "apple",
+      "pred_species": "blueberry",
+      "cross_species": true,
+      "count": 5
+    },
+    {
+      "true_species": "tomato",
+      "pred_species": "bell_pepper",
+      "cross_species": true,
+      "count": 4
+    },
+    {
+      "true_species": "apple",
+      "pred_species": "apple",
+      "cross_species": false,
+      "count": 4
+    },
+    {
+      "true_species": "raspberry",
+      "pred_species": "strawberry",
+      "cross_species": true,
+      "count": 4
+    },
+    {
+      "true_species": "tomato",
+      "pred_species": "cherry",
+      "cross_species": true,
+      "count": 3
+    },
+    {
+      "true_species": "apple",
+      "pred_species": "cherry",
+      "cross_species": true,
+      "count": 3
+    },
+    {
+      "true_species": "cherry",
+      "pred_species": "blueberry",
+      "cross_species": true,
+      "count": 3
+    },
+    {
+      "true_species": "tomato",
+      "pred_species": "soyabean",
+      "cross_species": true,
+      "count": 2
+    },
+    {
+      "true_species": "tomato",
+      "pred_species": "grape",
+      "cross_species": true,
+      "count": 2
+    },
+    {
+      "true_species": "cherry",
+      "pred_species": "apple",
+      "cross_species": true,
+      "count": 2
+    },
+    {
+      "true_species": "corn",
+      "pred_species": "bell_pepper",
+      "cross_species": true,
+      "count": 1
+    },
+    {
+      "true_species": "peach",
+      "pred_species": "bell_pepper",
+      "cross_species": true,
+      "count": 1
+    }
+  ],
+  "top_errors_csv": "/content/drive/MyDrive/two_stage_benchmark/full_run/reports/error_analysis/PlantDoc_val/top20_errors_2stage_joint_op020.csv",
+  "confusion_pairs_csv": "/content/drive/MyDrive/two_stage_benchmark/full_run/reports/error_analysis/PlantDoc_val/confusion_pairs_2stage_joint_op020.csv",
+  "species_confusion_csv": "/content/drive/MyDrive/two_stage_benchmark/full_run/reports/error_analysis/PlantDoc_val/species_confusion_2stage_joint_op020.csv"
+}
