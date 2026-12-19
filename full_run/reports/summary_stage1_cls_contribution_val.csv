@@ -1,2 +1,4 @@
 Dataset,N_Imgs,Whole-Image Acc (%),1S-YOLO12n Acc (%),1S-YOLO12s Acc (%),2-Stage Acc (%),Delta Acc 2S-W (pp),Oracle GT Acc (%),Whole-Image Macro-F1 (%),1S-YOLO12n Macro-F1 (%),1S-YOLO12s Macro-F1 (%),2-Stage Macro-F1 (%),Delta F1 2S-W (pp),Oracle GT Macro-F1 (%),McNemar p (W vs 2S),McNemar p (1S-s vs 2S)
+CoffeeLeafCO,212,99.53,99.06,99.06,100.0,0.47,100.0,99.56,99.27,99.05,100.0,0.44,100.0,1,0.5
 PlantDoc,350,66.0,69.71,72.0,71.43,5.43,72.86,64.28,66.87,70.49,70.0,5.72,71.58,0.05857,0.9007
+TomatoVillage,142,97.18,99.3,97.18,97.18,0.0,99.3,75.18,90.48,70.64,66.99,-8.19,77.78,1,1
