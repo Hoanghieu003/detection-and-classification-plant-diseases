@@ -445,14 +445,20 @@ def build_or_load_c2_bg_manifests(
     min_crop_px: int = 12,
     splits: Sequence[str] = ("train", "val"),
     resume: bool = True,
+    smoke_test: bool = False,
+    smoke_max_mine_imgs: int = 64,
+    seed: int = 42,
 ) -> Dict[str, str]:
     """Mine Stage-1 proposals (`IoU>=0.50` FG + `IoU<0.20` hard-negative BG) combined with GT crops.
 
     Strictly processes only `splits` (`('train', 'val')` when `EVAL_TEST = False` — never touches `test`).
+    Isolates `smoke_test=True` proposal caches into `stage2_c2_bg_smoke_*` so 1-epoch smoke-test
+    Stage-1 proposals never contaminate `full_run` (`smoke_test=False`) proposal manifests.
     """
     mc_root = os.path.join(ds_root, "multiclass")
     pad_tag = f"pad{int(round(pad_ratio * 100)):03d}"
-    out_root = os.path.join(ds_root, f"stage2_c2_bg_{pad_tag}")
+    mode_prefix = "stage2_c2_bg_smoke" if smoke_test else "stage2_c2_bg"
+    out_root = os.path.join(ds_root, f"{mode_prefix}_{pad_tag}")
     os.makedirs(out_root, exist_ok=True)
 
     gt_manifests = build_or_load_c_ctx_manifests(
@@ -469,7 +475,15 @@ def build_or_load_c2_bg_manifests(
         with open(gt_manifests[sp], "r", encoding="utf-8") as f:
             fg_items: List[Dict[str, Any]] = list(json.load(f))
 
-        recs = load_gt_records(mc_root, sp)
+        recs = load_gt_records(
+            mc_root,
+            sp,
+            max_imgs=(smoke_max_mine_imgs if smoke_test else None),
+            seed=seed,
+        )
+        if smoke_test:
+            allowed_srcs = {r["img_path"] for r in recs}
+            fg_items = [it for it in fg_items if it.get("source_image") in allowed_srcs]
         crop_dir = os.path.join(out_root, sp)
         os.makedirs(crop_dir, exist_ok=True)
 
@@ -543,7 +557,8 @@ def build_or_load_c2_bg_manifests(
                 bg_candidates.append((b_info["s_det"], is_neg_img, meta_item, crop_bgr, c_path))
 
         all_fg = fg_items + pos_prop_items
-        target_bg_cap = max(int(min_bg_samples), int(round(len(all_fg) * float(max_bg_to_fg_ratio))))
+        eff_min_bg = 32 if smoke_test else int(min_bg_samples)
+        target_bg_cap = max(eff_min_bg, int(round(len(all_fg) * float(max_bg_to_fg_ratio))))
         # Prioritize negative-image FPs and highest-confidence Stage-1 FPs
         bg_candidates.sort(key=lambda t: (0 if t[1] else 1, -t[0]))
         selected_bg = bg_candidates[:target_bg_cap]
@@ -1520,6 +1535,8 @@ def run_stage2_ablation_for_dataset(
             det_imgsz=cfg["det_imgsz"],
             splits=("train", "val"),
             resume=resume,
+            smoke_test=smoke_test,
+            seed=seed,
         )
         ckpt_c2_p = os.path.join(exp_dir, "stage2_c2_bg_best.pt")
         s2_c2, ckpt_c2, _ = train_fair_stage2_classifier(

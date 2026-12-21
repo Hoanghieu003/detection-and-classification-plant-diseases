@@ -644,18 +644,24 @@ def prepare_coffeeleaf_co(
     extract_dir = os.path.join(raw_dir, "CoffeeLeaf-CO")
     zip_path = os.path.join(raw_dir, "CoffeeLeaf-CO_v2.1.0_data.zip")
     if not os.path.exists(extract_dir):
-        print("📦 [3/3] Đang tải CoffeeLeaf-CO v2.1.0 từ Zenodo (167 MB, có split theo nhóm chống leakage)...")
         if not os.path.exists(zip_path):
-            subprocess.run(
-                [
-                    "curl",
-                    "-sL",
-                    "-o",
-                    zip_path,
-                    "https://zenodo.org/records/24691602/files/CoffeeLeaf-CO_v2.1.0_data.zip?download=1",
-                ],
-                check=True,
-            )
+            drive_cached_zip = "/content/drive/MyDrive/two_stage_benchmark/datasets/CoffeeLeaf-CO_v2.1.0_data.zip"
+            if os.path.exists(drive_cached_zip):
+                print("📦 [3/3] Sao chép CoffeeLeaf-CO_v2.1.0_data.zip từ Google Drive cache sang SSD cục bộ...")
+                os.makedirs(raw_dir, exist_ok=True)
+                shutil.copy2(drive_cached_zip, zip_path)
+            else:
+                print("📦 [3/3] Đang tải CoffeeLeaf-CO v2.1.0 từ Zenodo (167 MB, có split theo nhóm chống leakage)...")
+                subprocess.run(
+                    [
+                        "curl",
+                        "-sL",
+                        "-o",
+                        zip_path,
+                        "https://zenodo.org/records/24691602/files/CoffeeLeaf-CO_v2.1.0_data.zip?download=1",
+                    ],
+                    check=True,
+                )
         os.makedirs(extract_dir, exist_ok=True)
         with zipfile.ZipFile(zip_path, "r") as zf:
             zf.extractall(extract_dir)
