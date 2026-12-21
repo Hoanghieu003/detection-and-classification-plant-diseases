@@ -44,6 +44,37 @@ from .train import train_classifier, train_or_resume_yolo
 _COCO_REC_THRS = np.linspace(0.0, 1.0, 101, endpoint=True)
 
 
+def format_eval_device_label(eval_device: Optional[str], eval_gpu_name: Optional[str] = None) -> str:
+    """Return canonical hardware device label (e.g. 'CUDA:Tesla T4' or 'CPU') for fair latency tables."""
+    dev_str = str(eval_device or "").strip().lower()
+    if dev_str.startswith("cuda"):
+        gpu = str(eval_gpu_name or "").strip()
+        if gpu and gpu.upper() != "CPU":
+            return f"CUDA:{gpu}"
+        if torch.cuda.is_available():
+            return f"CUDA:{torch.cuda.get_device_name(0)}"
+        return "CUDA"
+    return "CPU"
+
+
+def compute_macro_f1_on_gt_classes(
+    y_true: Sequence[int],
+    y_pred: Sequence[int],
+    gt_class_labels: Optional[Sequence[int]] = None,
+) -> float:
+    """Compute Macro-F1 strictly over ground-truth classes present (unified across train.py & eval.py)."""
+    if len(y_true) == 0:
+        return 0.0
+    labels = (
+        sorted(set(int(c) for c in gt_class_labels))
+        if gt_class_labels is not None
+        else sorted(set(int(y) for y in y_true))
+    )
+    if not labels:
+        return 0.0
+    return float(f1_score(y_true, y_pred, labels=labels, average="macro", zero_division=0))
+
+
 # ------------------------------------------------------------------------------
 # 1. INFERENCE & FAIR LATENCY BENCHMARKING (1-STAGE & 2-STAGE)
 # ------------------------------------------------------------------------------
@@ -473,17 +504,25 @@ def compute_coco_map(
     num_classes: int,
     class_agnostic: bool = False,
 ) -> Dict[str, Any]:
-    """Compute COCO mAP@50, mAP@50:95 & per-class AP@50 using pycocotools."""
+    """Compute COCO mAP@50, mAP@50:95, Box-Weighted mAP@50 & per-class AP@50 using pycocotools."""
     ev, cat_ids = _run_coco_eval(
         gt_records, preds_coco, num_classes, class_agnostic=class_agnostic
     )
     if ev is None:
-        return {"mAP50": 0.0, "mAP50_95": 0.0, "per_class_AP50": {}}
+        return {
+            "mAP50": 0.0,
+            "mAP50_95": 0.0,
+            "box_weighted_mAP50": 0.0,
+            "per_class_AP50": {},
+            "per_class_gt_boxes": {},
+        }
 
     map50_95 = float(ev.stats[0])
     map50 = float(ev.stats[1])
 
     per_class: Dict[int, float] = {}
+    per_class_gt_boxes: Dict[int, int] = {}
+    box_weighted_map50 = map50
     if not class_agnostic:
         prec = ev.eval["precision"][0, :, :, 0, 2]
         for k_idx, cid in enumerate(cat_ids):
@@ -491,8 +530,31 @@ def compute_coco_map(
             valid = vals[vals > -1]
             if len(valid) > 0:
                 per_class[cid] = float(np.mean(valid))
+        for cid in cat_ids:
+            per_class_gt_boxes[cid] = 0
+        for rec in gt_records:
+            for lbl in rec["labels"]:
+                c_int = int(lbl)
+                if c_int in per_class_gt_boxes:
+                    per_class_gt_boxes[c_int] += 1
+        tot_gt = sum(cnt for cid, cnt in per_class_gt_boxes.items() if cid in per_class and cnt > 0)
+        if tot_gt > 0:
+            box_weighted_map50 = float(
+                sum(
+                    per_class_gt_boxes[cid] * per_class[cid]
+                    for cid in per_class
+                    if per_class_gt_boxes.get(cid, 0) > 0
+                )
+                / tot_gt
+            )
 
-    return {"mAP50": map50, "mAP50_95": map50_95, "per_class_AP50": per_class}
+    return {
+        "mAP50": map50,
+        "mAP50_95": map50_95,
+        "box_weighted_mAP50": box_weighted_map50,
+        "per_class_AP50": per_class,
+        "per_class_gt_boxes": per_class_gt_boxes,
+    }
 
 
 def _build_per_image_coco_cache(
@@ -726,6 +788,11 @@ def evaluate_error_decomposition(
     s1_matched_pred_labels: List[int] = []
     boxes_per_img_op: List[int] = []
     boxes_per_img_e2e: List[int] = []
+    neg_fp_counts_op: List[int] = []
+    s1_neg_fp_counts_op: List[int] = []
+    present_split_gt_classes = sorted(
+        {int(c) for rec in gt_records for c in rec["labels"] if 0 <= int(c) < num_classes}
+    )
 
     for rec, pr in zip(gt_records, preds_top1):
         gt_boxes = torch.tensor(rec["boxes"], dtype=torch.float32)
@@ -736,6 +803,8 @@ def evaluate_error_decomposition(
         det_scores = pr.get("s_det", pr["scores"])
         keep_s1 = det_scores >= conf_thr
         boxes_per_img_op.append(int(np.sum(keep_s1)))
+        if len(gt_boxes) == 0:
+            s1_neg_fp_counts_op.append(int(np.sum(keep_s1)))
         s1_boxes = torch.tensor(pr["boxes"][keep_s1], dtype=torch.float32)
         s1_labels = pr["labels"][keep_s1]
         for g_i, p_i, _ in _greedy_match_by_iou(gt_boxes, s1_boxes, iou_thr=iou_thr):
@@ -761,6 +830,7 @@ def evaluate_error_decomposition(
         # Class-aware 1-to-1 matching (descending IoU) on the SAME unified `keep_op`
         if len(gt_boxes) == 0:
             e2e_fp += len(p_boxes)
+            neg_fp_counts_op.append(int(len(p_boxes)))
         elif len(p_boxes) == 0:
             e2e_fn += len(gt_boxes)
         else:
@@ -782,7 +852,11 @@ def evaluate_error_decomposition(
         accuracy_score(matched_gt_labels, matched_pred_labels) if matched_gt_labels else 0.0
     )
     matched_f1 = (
-        f1_score(matched_gt_labels, matched_pred_labels, average="macro", zero_division=0)
+        compute_macro_f1_on_gt_classes(
+            matched_gt_labels,
+            matched_pred_labels,
+            gt_class_labels=present_split_gt_classes or None,
+        )
         if matched_gt_labels
         else 0.0
     )
@@ -793,7 +867,11 @@ def evaluate_error_decomposition(
         else 0.0
     )
     s1_matched_f1 = (
-        f1_score(s1_matched_gt_labels, s1_matched_pred_labels, average="macro", zero_division=0)
+        compute_macro_f1_on_gt_classes(
+            s1_matched_gt_labels,
+            s1_matched_pred_labels,
+            gt_class_labels=present_split_gt_classes or None,
+        )
         if s1_matched_gt_labels
         else 0.0
     )
@@ -801,6 +879,22 @@ def evaluate_error_decomposition(
     e2e_rec = e2e_tp / max(1, e2e_tp + e2e_fn)
     e2e_f1 = 2 * e2e_prec * e2e_rec / max(1e-9, e2e_prec + e2e_rec)
     e2e_gt_correct = e2e_gt_correct_cnt / max(1, total_gt)
+
+    n_neg_imgs = len(neg_fp_counts_op)
+    if n_neg_imgs > 0:
+        neg_fp_arr = np.asarray(neg_fp_counts_op, dtype=np.float64)
+        s1_neg_fp_arr = np.asarray(s1_neg_fp_counts_op, dtype=np.float64)
+        neg_fp_per_img: Optional[float] = float(np.mean(neg_fp_arr))
+        neg_false_alarm_rate: Optional[float] = float(np.mean(neg_fp_arr > 0))
+        neg_total_fp: Optional[int] = int(np.sum(neg_fp_arr))
+        neg_imgs_with_fp: Optional[int] = int(np.sum(neg_fp_arr > 0))
+        s1_neg_fp_per_img: Optional[float] = float(np.mean(s1_neg_fp_arr))
+    else:
+        neg_fp_per_img = None
+        neg_false_alarm_rate = None
+        neg_total_fp = None
+        neg_imgs_with_fp = None
+        s1_neg_fp_per_img = None
 
     b_arr = np.asarray(boxes_per_img_op, dtype=np.float64) if boxes_per_img_op else np.zeros(1)
     b_e2e_arr = (
@@ -818,6 +912,12 @@ def evaluate_error_decomposition(
         "e2e_precision": float(e2e_prec),
         "e2e_recall": float(e2e_rec),
         "e2e_f1": float(e2e_f1),
+        "num_neg_images": int(n_neg_imgs),
+        "neg_total_fp": neg_total_fp,
+        "neg_imgs_with_fp": neg_imgs_with_fp,
+        "neg_fp_per_img": neg_fp_per_img,
+        "neg_false_alarm_rate": neg_false_alarm_rate,
+        "s1_neg_fp_per_img": s1_neg_fp_per_img,
         "avg_boxes_op": float(np.mean(b_arr)),
         "median_boxes_op": float(np.median(b_arr)),
         "p95_boxes_op": float(np.percentile(b_arr, 95)),
@@ -900,7 +1000,7 @@ def evaluate_oracle_gt_crops(
             oracle_tgts.extend(yb.tolist())
     return {
         "top1_acc": float(accuracy_score(oracle_tgts, oracle_preds)),
-        "macro_f1": float(f1_score(oracle_tgts, oracle_preds, average="macro", zero_division=0)),
+        "macro_f1": compute_macro_f1_on_gt_classes(oracle_tgts, oracle_preds),
         "num_crops": int(len(oracle_tgts)),
     }
 
@@ -1179,6 +1279,7 @@ def evaluate_detection_bundle(
     )
     boot_vs_1n = compare_pair("2stage", "1stage_n")
     boot_vs_1s = compare_pair("2stage", "1stage_s")
+    boot_1n_vs_1s = compare_pair("1stage_n", "1stage_s")
 
     def _pack(name, key, p_coco, p_top1, eval_box_counts):
         spec = model_specs[key]
@@ -1207,15 +1308,19 @@ def evaluate_detection_bundle(
                 gt_records, p_top1, num_classes, iou_thr=0.50
             )
             b_thr = b_info["best_thr"]
-            err_best = b_info
+            err_best = evaluate_error_decomposition(
+                gt_records, p_top1, num_classes, conf_thr=b_thr, iou_thr=0.50
+            )
 
         avg_b_eval = float(np.mean(eval_box_counts)) if len(eval_box_counts) > 0 else 0.0
         avg_b_op = err_m["avg_boxes_op"]
         p95_b_op = err_m["p95_boxes_op"]
         base_gf = spec["base_gflops"]
         pb_gf = spec["per_box_gflops"]
+        dev_lbl = spec.get("eval_device_label")
         return {
             "model": name,
+            "eval_device": dev_lbl,
             "params_M": round(spec["params"] / 1e6, 2),
             "base_gflops": round(base_gf, 2),
             "per_box_gflops": round(pb_gf, 3),
@@ -1231,6 +1336,7 @@ def evaluate_detection_bundle(
             "latency_eval_ms": round(spec["lat_eval"], 1),
             "latency_ms": round(spec["lat_op"], 1),
             "mAP50": coco_m["mAP50"],
+            "box_weighted_mAP50": coco_m["box_weighted_mAP50"],
             "map50_ci95_low": boot_ci[key]["ci95_low"],
             "map50_ci95_high": boot_ci[key]["ci95_high"],
             "mAP50_95": coco_m["mAP50_95"],
@@ -1245,11 +1351,20 @@ def evaluate_detection_bundle(
             "e2e_precision": err_m["e2e_precision"],
             "e2e_recall": err_m["e2e_recall"],
             "e2e_f1": err_m["e2e_f1"],
+            "num_neg_images": err_m["num_neg_images"],
+            "neg_total_fp": err_m["neg_total_fp"],
+            "neg_imgs_with_fp": err_m["neg_imgs_with_fp"],
+            "neg_fp_per_img": err_m["neg_fp_per_img"],
+            "neg_false_alarm_rate": err_m["neg_false_alarm_rate"],
+            "s1_neg_fp_per_img": err_m["s1_neg_fp_per_img"],
             "best_op_thr_val": round(b_thr, 4),
             "e2e_precision_best_thr": float(err_best["e2e_precision"]),
             "e2e_recall_best_thr": float(err_best["e2e_recall"]),
             "e2e_f1_best_thr": float(err_best["e2e_f1"]),
+            "neg_fp_per_img_best_thr": err_best["neg_fp_per_img"],
+            "neg_false_alarm_rate_best_thr": err_best["neg_false_alarm_rate"],
             "per_class_AP50": coco_m["per_class_AP50"],
+            "per_class_gt_boxes": coco_m["per_class_gt_boxes"],
         }
 
     eval_boxes_1n = [len(p["boxes"]) for p in p1n_coco]
@@ -1265,6 +1380,7 @@ def evaluate_detection_bundle(
         "per_model_ci": boot_ci,
         "2stage_vs_1stage_n": boot_vs_1n,
         "2stage_vs_1stage_s": boot_vs_1s,
+        "1stage_n_vs_1stage_s": boot_1n_vs_1s,
     }
     return det_results, paired_boot
 
@@ -1372,16 +1488,22 @@ def evaluate_official_and_clean_test(
 # 5. SUMMARY PRINTING & FULL BENCHMARK RUNNER
 # ------------------------------------------------------------------------------
 def _det_results_to_df(det_results: List[Dict[str, Any]]) -> pd.DataFrame:
-    return pd.DataFrame(
-        [
+    rows = []
+    for r in det_results:
+        bw_map = r.get("box_weighted_mAP50")
+        neg_fp = r.get("neg_fp_per_img")
+        neg_far = r.get("neg_false_alarm_rate")
+        rows.append(
             {
                 "Model": r["model"],
+                "Device": r.get("eval_device") or "",
                 "Params(M)": r["params_M"],
                 "GFLOPs(Op)": r["gflops_op_mean"],
                 "Boxes/Img(Op)": r["avg_boxes_op"],
                 "ms/img(Op)": r["latency_op_ms"],
                 "ms/img(Eval)": r["latency_eval_ms"],
                 "mAP@50": round(r["mAP50"] * 100, 2),
+                "Box-W mAP@50": round(bw_map * 100, 2) if bw_map is not None else None,
                 "95%CI": f"[{r['map50_ci95_low']*100:.1f},{r['map50_ci95_high']*100:.1f}]",
                 "mAP@50:95": round(r["mAP50_95"] * 100, 2),
                 "Agn.AP@50": round(r.get("agnostic_AP50", 0.0) * 100, 2),
@@ -1389,10 +1511,11 @@ def _det_results_to_df(det_results: List[Dict[str, Any]]) -> pd.DataFrame:
                 "Matched F1": round(r["matched_macro_f1"] * 100, 2),
                 "E2E F1": round(r.get("e2e_f1", 0.0) * 100, 2),
                 "E2E F1@Best": round(r.get("e2e_f1_best_thr", r.get("e2e_f1", 0.0)) * 100, 2),
+                "Neg FP/Img": round(neg_fp, 4) if neg_fp is not None else None,
+                "Neg FAR(%)": round(neg_far * 100, 2) if neg_far is not None else None,
             }
-            for r in det_results
-        ]
-    )
+        )
+    return pd.DataFrame(rows)
 
 
 def print_dataset_summary(summary: Dict[str, Any]) -> None:
@@ -1422,12 +1545,16 @@ def print_dataset_summary(summary: Dict[str, Any]) -> None:
     for key, label in [
         ("2stage_vs_1stage_n", "2-Stage vs 1-Stage YOLO12n"),
         ("2stage_vs_1stage_s", "2-Stage vs 1-Stage YOLO12s"),
+        ("1stage_n_vs_1stage_s", "1-Stage YOLO12n vs 1-Stage YOLO12s (A vs B)"),
     ]:
+        if key not in pb:
+            continue
         b = pb[key]
+        lhs_tag = "A>B" if key == "1stage_n_vs_1stage_s" else "2S>1S"
         print(
             f"   • Paired Image Bootstrap mAP@50 ({label}, B={b['n_boot']}, N={b['n_images']} imgs): "
             f"Δ={b['delta_obs']*100:+.2f} pp, 95% CI=[{b['ci95_low']*100:+.2f}, {b['ci95_high']*100:+.2f}] pp, "
-            f"p={b['p_value']:.4g}, P(2S>1S)={b['prob_b_better']*100:.1f}%"
+            f"p={b['p_value']:.4g}, P({lhs_tag})={b['prob_b_better']*100:.1f}%"
         )
 
     abl = summary.get("image_level_cls_ablation")
@@ -1821,6 +1948,8 @@ def run_full_benchmark_experiment(
         device=dev,
     )
 
+    gpu_name_cur = torch.cuda.get_device_name(0) if dev == "cuda" else "CPU"
+    eval_dev_label = format_eval_device_label(dev, gpu_name_cur)
     model_specs = {
         "1stage_n": {
             "params": params_1s_n,
@@ -1828,6 +1957,7 @@ def run_full_benchmark_experiment(
             "per_box_gflops": 0.0,
             "lat_op": lat_op_1n,
             "lat_eval": lat_eval_1n,
+            "eval_device_label": eval_dev_label,
         },
         "1stage_s": {
             "params": params_1s_s,
@@ -1835,6 +1965,7 @@ def run_full_benchmark_experiment(
             "per_box_gflops": 0.0,
             "lat_op": lat_op_1s,
             "lat_eval": lat_eval_1s,
+            "eval_device_label": eval_dev_label,
         },
         "2stage": {
             "params": params_s1 + params_s2,
@@ -1842,6 +1973,7 @@ def run_full_benchmark_experiment(
             "per_box_gflops": gflops_s2_per_box,
             "lat_op": lat_op_2s,
             "lat_eval": lat_eval_2s,
+            "eval_device_label": eval_dev_label,
         },
     }
 
@@ -1919,7 +2051,8 @@ def run_full_benchmark_experiment(
         "eval_split": eval_split,
         "eval_test": bool(eval_test),
         "eval_device": dev,
-        "eval_gpu_name": torch.cuda.get_device_name(0) if dev == "cuda" else "CPU",
+        "eval_gpu_name": gpu_name_cur,
+        "eval_device_label": eval_dev_label,
         "dataset": ds_name,
         "num_classes": num_classes,
         "class_names": class_names,
@@ -1990,11 +2123,19 @@ def generate_multi_benchmark_reports(
 
     def _rows_from_det(res, det_list, subset_label="Official"):
         rows = []
+        res_dev_lbl = res.get("eval_device_label") or format_eval_device_label(
+            res.get("eval_device"), res.get("eval_gpu_name")
+        )
         for r in det_list:
+            row_dev = r.get("eval_device") or res_dev_lbl
+            bw_map = r.get("box_weighted_mAP50")
+            neg_fp = r.get("neg_fp_per_img")
+            neg_far = r.get("neg_false_alarm_rate")
             rows.append(
                 {
                     "Dataset": res["dataset"],
                     "Test_Subset": subset_label,
+                    "eval_device": row_dev,
                     "Model": r["model"],
                     "Params (M)": r["params_M"],
                     "Base GFLOPs": r["base_gflops"],
@@ -2005,6 +2146,9 @@ def generate_multi_benchmark_reports(
                     "Lat Op (ms)": r["latency_op_ms"],
                     "Lat Eval (ms)": r["latency_eval_ms"],
                     "mAP@50 (%)": round(r["mAP50"] * 100, 2),
+                    "Box_Weighted_mAP@50 (%)": (
+                        round(bw_map * 100, 2) if bw_map is not None else None
+                    ),
                     "mAP@50 95%CI": f"[{r['map50_ci95_low']*100:.1f}, {r['map50_ci95_high']*100:.1f}]",
                     "mAP@50:95 (%)": round(r["mAP50_95"] * 100, 2),
                     "Agn.AP@50 (%)": round(r["agnostic_AP50"] * 100, 2),
@@ -2018,6 +2162,10 @@ def generate_multi_benchmark_reports(
                     "E2E F1 (%)": round(r.get("e2e_f1", 0.0) * 100, 2),
                     "Best Op Thr": round(r.get("best_op_thr_val", 0.2), 4),
                     "E2E F1@BestThr (%)": round(r.get("e2e_f1_best_thr", r.get("e2e_f1", 0.0)) * 100, 2),
+                    "Neg_FP_per_Img": round(neg_fp, 4) if neg_fp is not None else None,
+                    "Neg_False_Alarm_Rate (%)": (
+                        round(neg_far * 100, 2) if neg_far is not None else None
+                    ),
                 }
             )
         return rows
@@ -2069,23 +2217,42 @@ def generate_multi_benchmark_reports(
             ].to_string(index=False)
         )
 
+    unique_devices = sorted(
+        {str(d) for d in df_det_all["eval_device"].dropna().unique().tolist() if str(d).strip()}
+    )
+    same_hardware = len(unique_devices) <= 1
+
     avg_cols = [
         "Params (M)",
         "GFLOPs (Op)",
         "GFLOPs (Eval)",
-        "Lat Op (ms)",
-        "Lat Eval (ms)",
-        "mAP@50 (%)",
-        "mAP@50:95 (%)",
-        "Agn.AP@50 (%)",
-        "Loc.Rec@50 (%)",
-        "Matched Acc (%)",
-        "Matched Macro-F1 (%)",
-        "E2E F1 (%)",
-        "E2E F1@BestThr (%)",
     ]
+    if same_hardware:
+        avg_cols.extend(["Lat Op (ms)", "Lat Eval (ms)"])
+    avg_cols.extend(
+        [
+            "mAP@50 (%)",
+            "Box_Weighted_mAP@50 (%)",
+            "mAP@50:95 (%)",
+            "Agn.AP@50 (%)",
+            "Loc.Rec@50 (%)",
+            "Matched Acc (%)",
+            "Matched Macro-F1 (%)",
+            "E2E F1 (%)",
+            "E2E F1@BestThr (%)",
+        ]
+    )
+    avg_cols_present = [c for c in avg_cols if c in df_det_all.columns and df_det_all[c].notna().any()]
+    df_macro_avg = df_det_all.groupby("Model", sort=False)[avg_cols_present].mean().round(2)
+    if same_hardware:
+        df_macro_avg.insert(0, "eval_device", unique_devices[0] if unique_devices else "CPU")
+    else:
+        print(
+            f"\n⚠️ PHÁT HIỆN TRỘN THIẾT BỊ ĐO ĐỘ TRỄ ({', '.join(unique_devices)}): "
+            "Tuyệt đối KHÔNG tính trung bình cộng cột Lat Op (ms) và Lat Eval (ms) qua các phần cứng khác nhau!"
+        )
     print("\n📌 TRUNG BÌNH TRÊN TOÀN BỘ BỘ DỮ LIỆU (MACRO-AVERAGE ACROSS BENCHMARKS):")
-    print(df_det_all.groupby("Model", sort=False)[avg_cols].mean().round(2).to_string())
+    print(df_macro_avg.to_string())
 
     # Table 2: GFLOPs by K
     gflops_rows = []
@@ -2118,14 +2285,17 @@ def generate_multi_benchmark_reports(
     print("=" * 125)
     print(df_gflops.to_string(index=False))
 
-    # Table 3: Paired Bootstrap mAP@50
+    # Table 3: Paired Bootstrap mAP@50 (including A vs B comparison)
     boot_rows = []
     for res in all_results:
         pb = res["paired_bootstrap_map50"]
         for key, comp_label in [
             ("2stage_vs_1stage_n", "2-Stage vs 1-Stage YOLO12n"),
             ("2stage_vs_1stage_s", "2-Stage vs 1-Stage YOLO12s"),
+            ("1stage_n_vs_1stage_s", "1-Stage YOLO12n vs 1-Stage YOLO12s (A vs B)"),
         ]:
+            if key not in pb:
+                continue
             b = pb[key]
             boot_rows.append(
                 {
@@ -2136,7 +2306,11 @@ def generate_multi_benchmark_reports(
                     "Delta mAP@50 (pp)": round(b["delta_obs"] * 100, 2),
                     "95% CI (pp)": f"[{b['ci95_low']*100:+.2f}, {b['ci95_high']*100:+.2f}]",
                     "Bootstrap p-val (2-sided)": f"{b['p_value']:.4g}",
-                    "P(2-Stage > 1-Stage)": f"{b['prob_b_better']*100:.2f}%",
+                    "P(2-Stage > 1-Stage)": (
+                        f"{b['prob_b_better']*100:.2f}%"
+                        if key != "1stage_n_vs_1stage_s"
+                        else f"P(A>B)={b['prob_b_better']*100:.2f}%"
+                    ),
                 }
             )
     df_boot = pd.DataFrame(boot_rows)

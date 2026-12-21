@@ -25,6 +25,7 @@ SYMLINK_ITEMS = [
     "duplicates_train_test.csv",
     ".agent",
     "src",
+    "tests",
 ]
 
 

@@ -163,7 +163,20 @@ def train_classifier(
                 val_targets.extend(yb.tolist())
 
         val_acc = float(accuracy_score(val_targets, val_preds))
-        val_f1 = float(f1_score(val_targets, val_preds, average="macro", zero_division=0))
+        present_labels = sorted(set(int(y) for y in val_targets))
+        val_f1 = (
+            float(
+                f1_score(
+                    val_targets,
+                    val_preds,
+                    labels=present_labels,
+                    average="macro",
+                    zero_division=0,
+                )
+            )
+            if present_labels
+            else 0.0
+        )
         history.append(
             {
                 "epoch": ep,
