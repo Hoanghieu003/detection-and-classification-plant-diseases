@@ -1,6 +1,7 @@
 """Modular reproducible benchmark package for 1-Stage vs 2-Stage Plant Disease Detection."""
 
 from .config import (
+    DATASET_SPLIT_SEED,
     SCHEMA_VERSION,
     DEFAULT_DRIVE_PROJECT_DIR,
     DEFAULT_LOCAL_WORK_DIR,
@@ -35,10 +36,12 @@ from .multi_seed import (
     run_multi_seed_experiment,
     run_multi_seed_suite,
     snapshot_seed_checkpoints_sha256,
+    verify_seed42_val_against_run0012_reference,
     verify_seed_checkpoints_sha256,
 )
 
 __all__ = [
+    "DATASET_SPLIT_SEED",
     "SCHEMA_VERSION",
     "DEFAULT_DRIVE_PROJECT_DIR",
     "DEFAULT_LOCAL_WORK_DIR",
@@ -65,6 +68,7 @@ __all__ = [
     "aggregate_seed_results",
     "snapshot_seed_checkpoints_sha256",
     "verify_seed_checkpoints_sha256",
+    "verify_seed42_val_against_run0012_reference",
     "build_locked_test_config",
     "acquire_one_shot_test_unlock_guard",
     "run_multi_seed_experiment",

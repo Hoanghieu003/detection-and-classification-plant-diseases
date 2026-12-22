@@ -23,6 +23,13 @@
 6. Lưu trọng số, log, kết quả ra Google Drive sau MỖI model. Chạy lại thì bỏ qua model đã xong (`RESUME = True`).  
 7. Xong thì tắt runtime và ghi đầy đủ vào `experiments.md`.
 
+## Chuẩn bàn giao tự động (`HANDOFF_SUMMARY.md`)
+
+- Sau mỗi mốc commit hoặc sau mỗi phiên thực nghiệm, **bắt buộc tự động xuất/cập nhật** tệp `full_run/reports/HANDOFF_SUMMARY.md` trên Google Drive, bao gồm đầy đủ:
+  1. **Mốc Git:** Nhánh hiện tại, mã commit hash (`HEAD`), thông điệp commit và `git diff --stat` đầy đủ.
+  2. **Bảng Markdown đầy đủ không cắt cột:** Xuất trọn vẹn toàn bộ các cột số liệu/đối chiếu (tuyệt đối không rút gọn cột bằng `...`).
+  3. **Các cảnh báo kiểm toán (Audit Warnings):** Trạng thái khóa `DATASET_SPLIT_SEED = 42`, `EVAL_TEST`, xác thực SHA-256 checkpoint gốc (`seed42_checkpoints_sha256.json`), cảnh báo rò rỉ/lệch split hoặc `STOP TRIGGER` (nếu có).
+
 ## Dừng và hỏi người dùng khi
 
 - Cùng một lỗi còn sau 3 lần sửa.  

@@ -45,6 +45,7 @@ from torchvision import transforms
 from torchvision.ops import box_iou, nms as tv_nms
 
 from .config import (
+    DATASET_SPLIT_SEED,
     DEFAULT_DRIVE_PROJECT_DIR,
     DEFAULT_LOCAL_WORK_DIR,
     SCHEMA_VERSION,
@@ -1454,7 +1455,7 @@ def sync_baseline_eval_on_current_device(
         local_work_dir=local_work_dir,
     )
     cfg = build_default_cfg(smoke_test=smoke_test, seed=seed)
-    prepare_all_benchmarks(paths.datasets_dir, paths.raw_dir, seed=seed, resume=True)
+    prepare_all_benchmarks(paths.datasets_dir, paths.raw_dir, seed=DATASET_SPLIT_SEED, resume=True)
 
     synced = {}
     for ds_name in datasets:
@@ -2843,7 +2844,9 @@ if __name__ == "__main__":
     paths_main = build_workspace_paths(smoke_test=args.smoke_test)
     cfg_main = build_default_cfg(smoke_test=args.smoke_test, seed=args.seed)
     if args.dry_run_val:
-        prepare_all_benchmarks(paths_main.datasets_dir, paths_main.raw_dir, seed=args.seed, resume=True)
+        prepare_all_benchmarks(
+            paths_main.datasets_dir, paths_main.raw_dir, seed=DATASET_SPLIT_SEED, resume=True
+        )
         for ds in args.datasets:
             val_json_p = os.path.join(paths_main.reports_dir, f"{ds}_stage2_ablation_val.json")
             locked_cfg = extract_locked_seed_cfg_from_val_json(
@@ -2866,7 +2869,9 @@ if __name__ == "__main__":
     else:
         req_vars = [v.lower() for v in (args.variants or [])]
         if req_vars:
-            prepare_all_benchmarks(paths_main.datasets_dir, paths_main.raw_dir, seed=args.seed, resume=True)
+            prepare_all_benchmarks(
+                paths_main.datasets_dir, paths_main.raw_dir, seed=DATASET_SPLIT_SEED, resume=True
+            )
             eff_forbid = bool(args.forbid_training or (args.seed == 42 and not args.smoke_test))
             for ds in args.datasets:
                 ds_vars = list(req_vars)

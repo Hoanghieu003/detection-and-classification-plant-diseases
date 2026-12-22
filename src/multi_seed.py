@@ -12,6 +12,7 @@ import pandas as pd
 import torch
 
 from .config import (
+    DATASET_SPLIT_SEED,
     DEFAULT_DRIVE_PROJECT_DIR,
     DEFAULT_LOCAL_WORK_DIR,
     WorkspacePaths,
@@ -29,6 +30,7 @@ from .stage2_ablation import (
 )
 
 PROTECTED_ROOT_SEED: int = 42
+RUN0012_VAL_MAP50_PARITY_TOL: float = 1e-3
 DEFAULT_SEEDS: Tuple[int, ...] = (42, 123, 2026)
 ALL_BENCHMARK_DATASETS: Tuple[str, ...] = ("PlantDoc", "TomatoVillage", "CoffeeLeafCO")
 LOCKED_DETECTION_KEYS: Tuple[str, ...] = ("A", "B", "C", "C2_bg")
@@ -273,6 +275,87 @@ def verify_seed_checkpoints_sha256(
             verified_count += 1
 
     return {"verified_datasets": target_datasets, "verified_files": verified_count}
+
+
+def verify_seed42_val_against_run0012_reference(
+    ds_name: str,
+    eval_summary: Dict[str, Any],
+    reference_reports_dir: str,
+    keys: Sequence[str] = LOCKED_DETECTION_KEYS,
+    tol: float = RUN0012_VAL_MAP50_PARITY_TOL,
+) -> Dict[str, Dict[str, float]]:
+    """Verify `seed=42` full-run VAL `mAP@50` for `{A, B, C, C2_bg}` matches `RUN-0012` within `tol` (`1e-3` = 0.1 pp).
+
+    Raises `RuntimeError` immediately if any model deviates by more than `tol`, blocking split-seed drift (`P0-0`).
+    """
+    ref_path = os.path.join(reference_reports_dir, f"{ds_name}_stage2_ablation_val.json")
+    if not os.path.isfile(ref_path):
+        raise RuntimeError(
+            f"[P0-0 SPLIT-DRIFT GUARD] Missing canonical RUN-0012 reference VAL report for "
+            f"{ds_name} seed=42 parity check: {ref_path}"
+        )
+    try:
+        with open(ref_path, "r", encoding="utf-8") as f:
+            ref_obj = json.load(f)
+    except Exception as e:
+        raise RuntimeError(
+            f"[P0-0 SPLIT-DRIFT GUARD] Corrupt RUN-0012 reference VAL report at {ref_path}: {e}"
+        ) from e
+
+    if (
+        ref_obj.get("eval_split") != "val"
+        or bool(ref_obj.get("eval_test", False))
+        or bool(ref_obj.get("smoke_test", False))
+    ):
+        raise RuntimeError(
+            f"[P0-0 SPLIT-DRIFT GUARD] Invalid reference report metadata in {ref_path}: "
+            f"eval_split={ref_obj.get('eval_split')!r}, eval_test={ref_obj.get('eval_test')!r}, "
+            f"smoke_test={ref_obj.get('smoke_test')!r}."
+        )
+    if int(ref_obj.get("seed", -1)) != PROTECTED_ROOT_SEED:
+        raise RuntimeError(
+            f"[P0-0 SPLIT-DRIFT GUARD] Reference report {ref_path} has seed={ref_obj.get('seed')} "
+            f"!= {PROTECTED_ROOT_SEED}!"
+        )
+
+    ref_by_key = {_resolve_model_key(r): r for r in ref_obj.get("detection_results", [])}
+    cur_by_key = {_resolve_model_key(r): r for r in eval_summary.get("detection_results", [])}
+
+    checked: Dict[str, Dict[str, float]] = {}
+    drifts: List[str] = []
+    for k in keys:
+        if k not in ref_by_key:
+            raise RuntimeError(
+                f"[P0-0 SPLIT-DRIFT GUARD] Missing model {k!r} in RUN-0012 reference {ref_path}!"
+            )
+        if k not in cur_by_key:
+            raise RuntimeError(
+                f"[P0-0 SPLIT-DRIFT GUARD] Missing model {k!r} in evaluated seed=42 VAL summary for {ds_name}!"
+            )
+        cur_v = float(cur_by_key[k]["mAP50"])
+        ref_v = float(ref_by_key[k]["mAP50"])
+        diff = abs(cur_v - ref_v)
+        checked[k] = {
+            "current_mAP50": cur_v,
+            "run0012_mAP50": ref_v,
+            "abs_diff": diff,
+        }
+        if diff > float(tol):
+            drifts.append(
+                f"{k}: actual={cur_v * 100:.2f}% vs RUN-0012={ref_v * 100:.2f}% "
+                f"(|Δ|={diff * 100:.3f} pp > {float(tol) * 100:.2f} pp)"
+            )
+
+    if drifts:
+        raise RuntimeError(
+            f"[P0-0 SPLIT-DRIFT GUARD] {ds_name} seed=42 VAL mAP@50 drifted from canonical RUN-0012 "
+            f"({ref_path}): {'; '.join(drifts)}! Suspected split-seed leakage or dataset drift."
+        )
+    print(
+        f"   🛡️ [RUN-0012 Parity Guard] {ds_name} seed=42 VAL khớp chuẩn RUN-0012 "
+        f"(<= {float(tol) * 100:.2f} pp) trên toàn bộ {list(keys)}."
+    )
+    return checked
 
 
 def _try_reuse_root_report_json(
@@ -1037,6 +1120,14 @@ def build_locked_test_config(
             val_abl_p = os.path.join(
                 seed_paths.reports_dir, f"{ds_name}_stage2_ablation_val.json"
             )
+            if seed == PROTECTED_ROOT_SEED and not smoke_test and os.path.isfile(val_abl_p):
+                with open(val_abl_p, "r", encoding="utf-8") as vf:
+                    val_abl_doc = json.load(vf)
+                verify_seed42_val_against_run0012_reference(
+                    ds_name=ds_name,
+                    eval_summary=val_abl_doc,
+                    reference_reports_dir=root_paths.reports_dir,
+                )
             locked_entry = extract_locked_seed_cfg_from_val_json(
                 val_abl_p,
                 runs_dir=seed_paths.runs_dir,
@@ -1275,6 +1366,12 @@ def run_multi_seed_experiment(
                 cfg=cfg,
                 verify_against_val_json=val_abl_p,
             )
+            if seed == PROTECTED_ROOT_SEED and not smoke_test:
+                verify_seed42_val_against_run0012_reference(
+                    ds_name=ds_name,
+                    eval_summary=abl_res,
+                    reference_reports_dir=root_paths.reports_dir,
+                )
             abl_copy = dict(abl_res)
             abl_copy["_reports_dir"] = seed_paths.reports_dir
             summaries.append(abl_copy)
@@ -1343,6 +1440,12 @@ def run_multi_seed_experiment(
                 cfg=cfg,
                 forbid_training=forbid_train_seed,
             )
+            if seed == PROTECTED_ROOT_SEED and not smoke_test:
+                verify_seed42_val_against_run0012_reference(
+                    ds_name=ds_name,
+                    eval_summary=abl_val,
+                    reference_reports_dir=root_paths.reports_dir,
+                )
             merged_val = dict(abl_val)
             merged_val["image_level_cls_ablation"] = base_val.get("image_level_cls_ablation")
             merged_val["_reports_dir"] = seed_paths.reports_dir
@@ -1421,7 +1524,12 @@ def run_multi_seed_suite(
         drive_project_dir=drive_project_dir,
         local_work_dir=local_work_dir,
     )
-    prepare_all_benchmarks(root_paths.datasets_dir, root_paths.raw_dir, seed=seed_list[0], resume=True)
+    prepare_all_benchmarks(
+        root_paths.datasets_dir,
+        root_paths.raw_dir,
+        seed=DATASET_SPLIT_SEED,
+        resume=resume,
+    )
 
     if eval_test:
         locked_cfg_path = os.path.join(root_paths.reports_dir, "locked_config_test.json")

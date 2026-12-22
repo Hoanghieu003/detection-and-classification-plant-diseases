@@ -12,6 +12,7 @@ import numpy as np
 import torch
 
 SCHEMA_VERSION = "v3_val_locked_bootstrap_gflops"
+DATASET_SPLIT_SEED: int = 42
 DEFAULT_DRIVE_PROJECT_DIR = "/content/drive/MyDrive/two_stage_benchmark"
 DEFAULT_LOCAL_WORK_DIR = "/content/two_stage_benchmark"
 
@@ -208,6 +209,7 @@ def save_env_versions(
         "smoke_test": bool(smoke_test),
         "eval_test": bool(eval_test),
         "resume": bool(resume),
+        "dataset_split_seed": DATASET_SPLIT_SEED,
         "drive_mounted": bool(drive_mounted),
         "persist_dir": persist_dir,
     }

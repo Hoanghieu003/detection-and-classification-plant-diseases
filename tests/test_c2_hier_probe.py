@@ -25,17 +25,20 @@ import yaml
 
 from src.c2_hier_probe import (
     EXPLICIT_PLANTDOC_27_TO_SPECIES,
+    RUN0012_PLANTDOC_C2_BG_VAL_MAP50,
     SOFT_GAMMA_GRID,
     build_plantdoc_species_mapping,
     build_plantdoc_species_yolo_dataset,
     compute_species_gated_scores,
     decode_species_gated_predictions,
+    evaluate_c2_hier_go_no_go_decision,
     load_plantdoc_27_class_names,
     normalize_species_probabilities,
     run_c2_hier_go_no_go_probe,
     summarize_e2e_cross_species_errors,
+    verify_c2_bg_val_parity_with_run0012,
 )
-from src.config import DEFAULT_DRIVE_PROJECT_DIR, atomic_write_json
+from src.config import DATASET_SPLIT_SEED, DEFAULT_DRIVE_PROJECT_DIR, atomic_write_json
 from src.multi_seed import snapshot_seed_checkpoints_sha256, verify_seed_checkpoints_sha256
 
 
@@ -319,7 +322,11 @@ class TestC2HierProbe(unittest.TestCase):
             os.makedirs(mc_root, exist_ok=True)
             atomic_write_json(
                 os.path.join(ds_root, "dataset_summary.json"),
-                {"dataset": "PlantDoc", "class_names": class_names},
+                {
+                    "dataset": "PlantDoc",
+                    "split_seed": DATASET_SPLIT_SEED,
+                    "class_names": class_names,
+                },
             )
 
             for sp in ("train", "val"):
@@ -428,6 +435,74 @@ class TestC2HierProbe(unittest.TestCase):
             )
             ver_after = verify_seed_checkpoints_sha256(runs_dir, sha_manifest_p)
             self.assertEqual(ver_after["verified_files"], 15)
+
+    def test_c2_bg_run0012_parity_guard_and_tightened_go_no_go_rule(self) -> None:
+        # 1. RUN-0012 PlantDoc VAL C2_bg parity guard (49.22% ± 0.1 pp)
+        ok_info = verify_c2_bg_val_parity_with_run0012(RUN0012_PLANTDOC_C2_BG_VAL_MAP50 + 0.0004)
+        self.assertLessEqual(ok_info["abs_diff"], 1e-3)
+
+        # Contaminated Phiên 1A C2_bg = 88.55% (or any > 0.1 pp drift) MUST raise RuntimeError
+        with self.assertRaises(RuntimeError):
+            verify_c2_bg_val_parity_with_run0012(0.8855)
+        with self.assertRaises(RuntimeError):
+            verify_c2_bg_val_parity_with_run0012(RUN0012_PLANTDOC_C2_BG_VAL_MAP50 + 0.0015)
+
+        # 2. Tightened GO_FOR_PAPER_2 decision conjunction:
+        #    Requires mAP50 >= 54.0% AND delta_vs_C2_bg > 0 (p < 0.05) AND cross-species reduction >= 25%
+        hier_keys = [f"C2_hier_soft_g{g:.2f}" for g in SOFT_GAMMA_GRID] + ["C2_hier_hard_mask"]
+
+        def _eval_rule(best_map50: float, c2_bg_map50: float, delta_c2: float, p_c2: float, cs_after: float):
+            by_key = {
+                "C2_bg": {"mAP50": c2_bg_map50, "cross_species_err_rate_at_sdet_020": 0.40},
+            }
+            pw = {}
+            orc = {
+                "oracle_c2_bg_before_gating": {"cross_species_share_of_errors": 0.50},
+            }
+            for hk in hier_keys:
+                is_best = hk == "C2_hier_soft_g0.50"
+                m_val = best_map50 if is_best else (best_map50 - 0.02)
+                by_key[hk] = {"mAP50": m_val, "cross_species_err_rate_at_sdet_020": cs_after}
+                pw[f"{hk}_vs_A"] = {"delta_obs": m_val - 0.5308, "p_value": 0.02}
+                pw[f"{hk}_vs_B"] = {"delta_obs": m_val - 0.5588, "p_value": 0.20}
+                pw[f"{hk}_vs_C2_bg"] = {"delta_obs": delta_c2 if is_best else 0.0, "p_value": p_c2}
+            for g in SOFT_GAMMA_GRID:
+                orc[f"oracle_c2_hier_soft_g{g:.2f}"] = {"cross_species_share_of_errors": cs_after}
+            orc["oracle_c2_hier_hard_mask"] = {"cross_species_share_of_errors": cs_after}
+            return evaluate_c2_hier_go_no_go_decision(
+                by_key_row=by_key,
+                hier_variant_keys=hier_keys,
+                pairwise_boot=pw,
+                oracle_cross_species=orc,
+                c2_bg_parity_info=ok_info,
+            )
+
+        # Case A (Phiên 1A false-positive bug): mAP50=85.34% >= 54%, CS drops >25%, BUT delta_vs_C2_bg = -3.21 pp < 0 -> NO_GO!
+        dec_false_pos = _eval_rule(0.8534, 0.8855, -0.0321, 0.01, 0.25)
+        self.assertFalse(dec_false_pos["meets_delta_vs_c2_bg_pos_sig"])
+        self.assertEqual(dec_false_pos["verdict"], "NO_GO_FOLD_INTO_PAPER_1_ABLATION")
+
+        # Case B: mAP50 >= 54%, delta_vs_C2_bg > 0, CS drops >= 25%, BUT p_value = 0.07 >= 0.05 -> NO_GO!
+        dec_insig = _eval_rule(0.545, 0.4922, 0.0528, 0.07, 0.25)
+        self.assertFalse(dec_insig["meets_delta_vs_c2_bg_pos_sig"])
+        self.assertEqual(dec_insig["verdict"], "NO_GO_FOLD_INTO_PAPER_1_ABLATION")
+
+        # Case C: mAP50 >= 54%, delta_vs_C2_bg > 0 (p < 0.05), BUT CS reduction only 10% (< 25%) -> NO_GO!
+        dec_low_cs = _eval_rule(0.548, 0.4922, 0.0558, 0.01, 0.38)
+        self.assertFalse(dec_low_cs["meets_cross_species_reduction"])
+        self.assertEqual(dec_low_cs["verdict"], "NO_GO_FOLD_INTO_PAPER_1_ABLATION")
+
+        # Case D: delta_vs_C2_bg > 0 (p < 0.05) and CS reduction >= 25%, BUT mAP50 = 53.5% < 54.0% -> NO_GO!
+        dec_low_map = _eval_rule(0.535, 0.4922, 0.0428, 0.01, 0.25)
+        self.assertFalse(dec_low_map["meets_map50_ge_54pct"])
+        self.assertEqual(dec_low_map["verdict"], "NO_GO_FOLD_INTO_PAPER_1_ABLATION")
+
+        # Case E: ALL 3 criteria satisfied -> GO_FOR_PAPER_2!
+        dec_go = _eval_rule(0.546, 0.4922, 0.0538, 0.008, 0.25)
+        self.assertTrue(dec_go["meets_map50_ge_54pct"])
+        self.assertTrue(dec_go["meets_delta_vs_c2_bg_pos_sig"])
+        self.assertTrue(dec_go["meets_cross_species_reduction"])
+        self.assertEqual(dec_go["verdict"], "GO_FOR_PAPER_2")
 
     def test_seed42_all_49_production_checkpoints_sha256_untouched(self) -> None:
         runs_dir = os.path.join(DEFAULT_DRIVE_PROJECT_DIR, "full_run", "runs")

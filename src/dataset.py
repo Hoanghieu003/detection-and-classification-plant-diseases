@@ -28,6 +28,29 @@ from torch.utils.data import Dataset
 from torchvision import transforms
 import yaml
 
+from .config import DATASET_SPLIT_SEED, atomic_write_json
+
+_VALID_IMG_EXTS: Tuple[str, ...] = (".jpg", ".jpeg", ".png", ".bmp", ".webp")
+
+
+class SplitSeedMismatchError(RuntimeError):
+    """Raised when a cached dataset split on SSD lacks or mismatches `DATASET_SPLIT_SEED`."""
+
+
+def compute_split_fingerprints(mc_root: str) -> Dict[str, str]:
+    """Compute SHA-256 fingerprint of the sorted image filename + file-content SHA-256 list per split."""
+    fingerprints: Dict[str, str] = {}
+    for sp in ("train", "val", "test"):
+        img_dir = os.path.join(mc_root, "images", sp)
+        entries: List[str] = []
+        if os.path.isdir(img_dir):
+            for fname in sorted(os.listdir(img_dir)):
+                p = os.path.join(img_dir, fname)
+                if os.path.isfile(p) and os.path.splitext(fname)[1].lower() in _VALID_IMG_EXTS:
+                    entries.append(f"{fname}:{compute_sha256(p)}")
+        fingerprints[sp] = hashlib.sha256("\n".join(entries).encode("utf-8")).hexdigest()
+    return fingerprints
+
 
 def is_dataset_ready(datasets_dir: str, name: str) -> bool:
     ds_root = os.path.join(datasets_dir, name)
@@ -199,30 +222,161 @@ def load_duplicate_test_exclusions(
     return result
 
 
-def load_cached_dataset_stats(datasets_dir: str, name: str) -> Dict[str, Any]:
+def load_cached_dataset_stats(
+    datasets_dir: str,
+    name: str,
+    expected_split_seed: int = DATASET_SPLIT_SEED,
+    strict: bool = True,
+    verify_fingerprints: bool = True,
+) -> Dict[str, Any]:
+    """Load and validate cached `dataset_summary.json` on local SSD.
+
+    P0-0 guarantee: Strictly enforces `split_seed == DATASET_SPLIT_SEED` (`42`) and `expected_split_seed == 42`.
+    Never returns cached stats from a different or missing `split_seed` (raises `SplitSeedMismatchError`,
+    which is a `RuntimeError`).
+    """
     ds_root = os.path.join(datasets_dir, name)
     summary_p = os.path.join(ds_root, "dataset_summary.json")
     with open(summary_p, "r", encoding="utf-8") as f:
         stats = json.load(f)
-    if "leakage_audit" not in stats:
-        stats["leakage_audit"] = audit_split_leakage(os.path.join(ds_root, "multiclass"))
-        with open(summary_p, "w", encoding="utf-8") as f:
-            json.dump(stats, f, indent=2)
-    print(f"⏭️ [{name}] Đã chuẩn hóa sẵn trên SSD cục bộ (RESUME=True) — bỏ qua bước tạo lại.")
+
+    if int(expected_split_seed) != DATASET_SPLIT_SEED:
+        msg = (
+            f"[{name}] Yêu cầu expected_split_seed={expected_split_seed} != "
+            f"DATASET_SPLIT_SEED={DATASET_SPLIT_SEED} (cấm dùng split của seed khác 42)!"
+        )
+        print(f"⚠️ [P0-0 SPLIT-SEED GUARD] {msg}")
+        raise SplitSeedMismatchError(msg)
+
+    raw_split_seed = stats.get("split_seed")
+    if raw_split_seed is None:
+        msg = (
+            f"[{name}] {summary_p} thiếu trường 'split_seed' (yêu cầu DATASET_SPLIT_SEED="
+            f"{DATASET_SPLIT_SEED}) — từ chối tái sử dụng split chưa xác thực!"
+        )
+        print(f"⚠️ [P0-0 SPLIT-SEED GUARD] {msg}")
+        raise SplitSeedMismatchError(msg)
+
+    try:
+        cached_split_seed = int(raw_split_seed)
+    except (TypeError, ValueError) as e:
+        msg = f"[{name}] Trường 'split_seed' không hợp lệ trong {summary_p}: {raw_split_seed!r}"
+        print(f"⚠️ [P0-0 SPLIT-SEED GUARD] {msg}")
+        raise SplitSeedMismatchError(msg) from e
+
+    if cached_split_seed != DATASET_SPLIT_SEED or cached_split_seed != int(expected_split_seed):
+        msg = (
+            f"[{name}] Lệch split_seed trong {summary_p}: cached split_seed={cached_split_seed} != "
+            f"DATASET_SPLIT_SEED={DATASET_SPLIT_SEED} — tuyệt đối không tái sử dụng split của seed khác!"
+        )
+        print(f"⚠️ [P0-0 SPLIT-SEED GUARD] {msg}")
+        raise SplitSeedMismatchError(msg)
+
+    mc_root = os.path.join(ds_root, "multiclass")
+    updated_summary = False
+    if os.path.isdir(mc_root):
+        cached_fps = stats.get("split_fingerprints")
+        if not isinstance(cached_fps, dict) or not all(
+            sp in cached_fps for sp in ("train", "val", "test")
+        ):
+            stats["split_fingerprints"] = compute_split_fingerprints(mc_root)
+            updated_summary = True
+        elif verify_fingerprints:
+            actual_fps = compute_split_fingerprints(mc_root)
+            for sp in ("train", "val", "test"):
+                if cached_fps.get(sp) != actual_fps.get(sp):
+                    msg = (
+                        f"[{name}] Lệch SHA-256 split_fingerprints[{sp!r}] tại {mc_root}: "
+                        f"summary={str(cached_fps.get(sp))[:12]}... != disk={actual_fps.get(sp, '')[:12]}...!"
+                    )
+                    print(f"⚠️ [P0-0 SPLIT-SEED GUARD] {msg}")
+                    raise SplitSeedMismatchError(msg)
+
+    if "leakage_audit" not in stats and os.path.isdir(mc_root):
+        stats["leakage_audit"] = audit_split_leakage(mc_root)
+        updated_summary = True
+    if updated_summary:
+        atomic_write_json(summary_p, stats)
+
+    print(
+        f"⏭️ [{name}] Đã chuẩn hóa sẵn trên SSD cục bộ (RESUME=True, split_seed={cached_split_seed}) "
+        f"— bỏ qua bước tạo lại."
+    )
     for sp, st in stats["splits"].items():
         print(
             f"   • {sp:5s}: {st['images']:4d} imgs ({st['background_only_images']:3d} bg) | "
             f"{st['boxes']:5d} boxes | {st['stage2_crops']:5d} crops | "
             f"{st['single_disease_images']:4d} single-cls imgs | {st['present_classes']}/{stats['num_classes']} classes"
         )
-    print_leakage_audit(name, stats["leakage_audit"])
+    if "leakage_audit" in stats:
+        print_leakage_audit(name, stats["leakage_audit"])
     return stats
+
+
+def _try_resume_cached_benchmark(
+    datasets_dir: str,
+    name: str,
+    seed: int = DATASET_SPLIT_SEED,
+    resume: bool = True,
+    force_rebuild: bool = False,
+    strict: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """Validate cached SSD dataset split; auto-trigger rebuild on `split_seed != 42` (or raise if `strict=True`)."""
+    if int(seed) != DATASET_SPLIT_SEED:
+        msg = (
+            f"[{name}] Nhận split seed={seed} != DATASET_SPLIT_SEED={DATASET_SPLIT_SEED} "
+            f"(split dữ liệu phải khóa cố định ở seed={DATASET_SPLIT_SEED})."
+        )
+        print(f"⚠️ [P0-0 SPLIT-SEED GUARD] {msg}")
+        if strict:
+            raise SplitSeedMismatchError(msg)
+
+    if not resume or force_rebuild:
+        return None
+
+    ds_root = os.path.join(datasets_dir, name)
+    summary_p = os.path.join(ds_root, "dataset_summary.json")
+    if not is_dataset_ready(datasets_dir, name):
+        if os.path.isfile(summary_p):
+            try:
+                with open(summary_p, "r", encoding="utf-8") as f:
+                    partial_stats = json.load(f)
+            except Exception as e:
+                if strict:
+                    raise RuntimeError(f"Corrupt dataset_summary.json at {summary_p}: {e}") from e
+                partial_stats = {}
+            p_seed = partial_stats.get("split_seed")
+            if p_seed is None or int(p_seed) != DATASET_SPLIT_SEED or int(p_seed) != int(seed):
+                msg = (
+                    f"[{name}] Phát hiện {summary_p} (chưa hoàn chỉnh) có split_seed={p_seed!r} "
+                    f"!= DATASET_SPLIT_SEED={DATASET_SPLIT_SEED}."
+                )
+                print(f"⚠️ [P0-0 SPLIT-SEED GUARD] {msg}")
+                if strict:
+                    raise SplitSeedMismatchError(msg)
+        return None
+
+    try:
+        return load_cached_dataset_stats(
+            datasets_dir,
+            name,
+            expected_split_seed=int(seed),
+            strict=True,
+        )
+    except SplitSeedMismatchError as err:
+        if strict:
+            raise
+        print(
+            f"⚠️ [P0-0 SPLIT-SEED GUARD] {err} -> Tự động bật force_rebuild=True để tạo lại "
+            f"[{name}] theo seed={seed}!"
+        )
+        return None
 
 
 def stratified_image_split(
     image_records: List[Dict[str, Any]],
     val_ratio: float = 0.15,
-    seed: int = 42,
+    seed: int = DATASET_SPLIT_SEED,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Image-level stratified split by rarest class in image (prevents crop leakage across splits)."""
     cls_freq = Counter()
@@ -261,6 +415,7 @@ def build_standardized_benchmark(
     splits_records: Dict[str, List[Dict[str, Any]]],
     pad_ratio: float = 0.08,
     min_crop_px: int = 16,
+    split_seed: int = DATASET_SPLIT_SEED,
 ) -> Dict[str, Any]:
     """Build unified directory structure for 1-Stage, Stage 1 (1-class), Stage 2 crops & Whole-Image."""
     ds_root = os.path.join(datasets_dir, name)
@@ -282,6 +437,7 @@ def build_standardized_benchmark(
 
     stats: Dict[str, Any] = {
         "dataset": name,
+        "split_seed": int(split_seed),
         "num_classes": len(class_names),
         "class_names": class_names,
         "splits": {},
@@ -420,11 +576,14 @@ def build_standardized_benchmark(
     with open(os.path.join(s1_root, "data.yaml"), "w", encoding="utf-8") as f:
         yaml.safe_dump(s1_yaml, f, sort_keys=False)
 
+    stats["split_fingerprints"] = compute_split_fingerprints(mc_root)
     stats["leakage_audit"] = audit_split_leakage(mc_root)
-    with open(os.path.join(ds_root, "dataset_summary.json"), "w", encoding="utf-8") as f:
-        json.dump(stats, f, indent=2)
+    atomic_write_json(os.path.join(ds_root, "dataset_summary.json"), stats)
 
-    print(f"\n✅ [{name}] Chuẩn hóa xong (không chèn ảnh đen giả; kiểm tra trùng ảnh bằng SHA-256 + dHash):")
+    print(
+        f"\n✅ [{name}] Chuẩn hóa xong (split_seed={int(split_seed)}; không chèn ảnh đen giả; "
+        f"kiểm tra trùng ảnh bằng SHA-256 + dHash):"
+    )
     for sp, st in stats["splits"].items():
         print(
             f"   • {sp:5s}: {st['images']:4d} imgs ({st['background_only_images']:3d} bg) | "
@@ -438,13 +597,22 @@ def build_standardized_benchmark(
 def prepare_plantdoc(
     datasets_dir: str,
     raw_dir: str,
-    seed: int = 42,
+    seed: int = DATASET_SPLIT_SEED,
     resume: bool = True,
     force_rebuild: bool = False,
+    strict: bool = False,
 ) -> Dict[str, Any]:
     """Prepare PlantDoc (Singh et al., ACM IKDD CoDS-COMAD 2020) preserving original TRAIN/TEST split."""
-    if resume and not force_rebuild and is_dataset_ready(datasets_dir, "PlantDoc"):
-        return load_cached_dataset_stats(datasets_dir, "PlantDoc")
+    cached = _try_resume_cached_benchmark(
+        datasets_dir,
+        "PlantDoc",
+        seed=seed,
+        resume=resume,
+        force_rebuild=force_rebuild,
+        strict=strict,
+    )
+    if cached is not None:
+        return cached
 
     repo_dir = os.path.join(raw_dir, "PlantDoc-Object-Detection-Dataset")
     if not os.path.exists(repo_dir):
@@ -520,19 +688,29 @@ def prepare_plantdoc(
         "PlantDoc",
         clean_names,
         {"train": train_recs, "val": val_recs, "test": test_recs},
+        split_seed=int(seed),
     )
 
 
 def prepare_tomato_village(
     datasets_dir: str,
     raw_dir: str,
-    seed: int = 42,
+    seed: int = DATASET_SPLIT_SEED,
     resume: bool = True,
     force_rebuild: bool = False,
+    strict: bool = False,
 ) -> Dict[str, Any]:
     """Prepare Tomato-Village Variant-c removing offline `_aug*` copies before 70/15/15 split."""
-    if resume and not force_rebuild and is_dataset_ready(datasets_dir, "TomatoVillage"):
-        return load_cached_dataset_stats(datasets_dir, "TomatoVillage")
+    cached = _try_resume_cached_benchmark(
+        datasets_dir,
+        "TomatoVillage",
+        seed=seed,
+        resume=resume,
+        force_rebuild=force_rebuild,
+        strict=strict,
+    )
+    if cached is not None:
+        return cached
 
     repo_dir = os.path.join(raw_dir, "Tomato-Village")
     if not os.path.exists(repo_dir):
@@ -628,18 +806,29 @@ def prepare_tomato_village(
         "TomatoVillage",
         class_names,
         {"train": train_recs, "val": val_recs, "test": test_recs},
+        split_seed=int(seed),
     )
 
 
 def prepare_coffeeleaf_co(
     datasets_dir: str,
     raw_dir: str,
+    seed: int = DATASET_SPLIT_SEED,
     resume: bool = True,
     force_rebuild: bool = False,
+    strict: bool = False,
 ) -> Dict[str, Any]:
     """Prepare CoffeeLeaf-CO / DECAFIA v2.1.0 preserving official grouped splits."""
-    if resume and not force_rebuild and is_dataset_ready(datasets_dir, "CoffeeLeafCO"):
-        return load_cached_dataset_stats(datasets_dir, "CoffeeLeafCO")
+    cached = _try_resume_cached_benchmark(
+        datasets_dir,
+        "CoffeeLeafCO",
+        seed=seed,
+        resume=resume,
+        force_rebuild=force_rebuild,
+        strict=strict,
+    )
+    if cached is not None:
+        return cached
 
     extract_dir = os.path.join(raw_dir, "CoffeeLeaf-CO")
     zip_path = os.path.join(raw_dir, "CoffeeLeaf-CO_v2.1.0_data.zip")
@@ -714,19 +903,31 @@ def prepare_coffeeleaf_co(
         "val": load_split_txt("val.txt"),
         "test": load_split_txt("test.txt"),
     }
-    return build_standardized_benchmark(datasets_dir, "CoffeeLeafCO", class_names, splits)
+    return build_standardized_benchmark(
+        datasets_dir, "CoffeeLeafCO", class_names, splits, split_seed=int(seed)
+    )
 
 
 def prepare_fieldplant(
     datasets_dir: str,
     raw_dir: str,
     api_key: str,
+    seed: int = DATASET_SPLIT_SEED,
     resume: bool = True,
     force_rebuild: bool = False,
+    strict: bool = False,
 ) -> Dict[str, Any]:
     """Optional FieldPlant (IEEE Access 2023) preparation via Roboflow (API key never logged)."""
-    if resume and not force_rebuild and is_dataset_ready(datasets_dir, "FieldPlant"):
-        return load_cached_dataset_stats(datasets_dir, "FieldPlant")
+    cached = _try_resume_cached_benchmark(
+        datasets_dir,
+        "FieldPlant",
+        seed=seed,
+        resume=resume,
+        force_rebuild=force_rebuild,
+        strict=strict,
+    )
+    if cached is not None:
+        return cached
 
     import roboflow
 
@@ -782,36 +983,67 @@ def prepare_fieldplant(
             "val": load_rf_split("valid"),
             "test": load_rf_split("test"),
         },
+        split_seed=int(seed),
     )
 
 
 def prepare_all_benchmarks(
     datasets_dir: str,
     raw_dir: str,
-    seed: int = 42,
+    seed: int = DATASET_SPLIT_SEED,
     resume: bool = True,
     force_rebuild: bool = False,
     enable_fieldplant: bool = False,
     roboflow_api_key: Optional[str] = None,
+    strict: bool = False,
 ) -> Dict[str, Dict[str, Any]]:
-    """Prepare the 3 core peer-reviewed benchmarks (plus optional FieldPlant)."""
+    """Prepare the 3 core peer-reviewed benchmarks (plus optional FieldPlant) locked to `DATASET_SPLIT_SEED`."""
+    if int(seed) != DATASET_SPLIT_SEED:
+        msg = (
+            f"prepare_all_benchmarks nhận seed={seed} != DATASET_SPLIT_SEED={DATASET_SPLIT_SEED}! "
+            f"Seed chia dữ liệu luôn cố định ở {DATASET_SPLIT_SEED}."
+        )
+        print(f"⚠️ [P0-0 SPLIT-SEED GUARD] {msg}")
+        if strict:
+            raise SplitSeedMismatchError(msg)
     os.makedirs(raw_dir, exist_ok=True)
     stats = {
         "PlantDoc": prepare_plantdoc(
-            datasets_dir, raw_dir, seed=seed, resume=resume, force_rebuild=force_rebuild
+            datasets_dir,
+            raw_dir,
+            seed=seed,
+            resume=resume,
+            force_rebuild=force_rebuild,
+            strict=strict,
         ),
         "TomatoVillage": prepare_tomato_village(
-            datasets_dir, raw_dir, seed=seed, resume=resume, force_rebuild=force_rebuild
+            datasets_dir,
+            raw_dir,
+            seed=seed,
+            resume=resume,
+            force_rebuild=force_rebuild,
+            strict=strict,
         ),
         "CoffeeLeafCO": prepare_coffeeleaf_co(
-            datasets_dir, raw_dir, resume=resume, force_rebuild=force_rebuild
+            datasets_dir,
+            raw_dir,
+            seed=seed,
+            resume=resume,
+            force_rebuild=force_rebuild,
+            strict=strict,
         ),
     }
     if enable_fieldplant:
         if not roboflow_api_key:
             raise ValueError("ENABLE_FIELDPLANT=True nhưng chưa cung cấp roboflow_api_key.")
         stats["FieldPlant"] = prepare_fieldplant(
-            datasets_dir, raw_dir, api_key=roboflow_api_key, resume=resume, force_rebuild=force_rebuild
+            datasets_dir,
+            raw_dir,
+            api_key=roboflow_api_key,
+            seed=seed,
+            resume=resume,
+            force_rebuild=force_rebuild,
+            strict=strict,
         )
     print("\n🎉 HOÀN TẤT CHUẨN BỊ TOÀN BỘ BỘ DỮ LIỆU UY TÍN!")
     return stats

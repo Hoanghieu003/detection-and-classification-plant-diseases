@@ -25,6 +25,8 @@ smoke_test/reports/*.png
 smoke_test/reports/**/*.png
 full_run/reports/*.png
 full_run/reports/**/*.png
+# Post-commit auto-generated handoff summary (persisted on Google Drive with exact HEAD commit hash)
+full_run/reports/HANDOFF_SUMMARY.md
 
 # Python / Jupyter / OS caches & temp files
 __pycache__/

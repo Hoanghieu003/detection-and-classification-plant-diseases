@@ -28,6 +28,7 @@ from torchvision.ops import box_iou, nms as tv_nms
 import yaml
 
 from .config import (
+    DATASET_SPLIT_SEED,
     DEFAULT_DRIVE_PROJECT_DIR,
     DEFAULT_LOCAL_WORK_DIR,
     SCHEMA_VERSION,
@@ -38,7 +39,14 @@ from .config import (
     get_device,
     set_seed,
 )
-from .dataset import ManifestImageDataset, compute_sha256, load_gt_records, prepare_all_benchmarks
+from .dataset import (
+    ManifestImageDataset,
+    compute_sha256,
+    compute_split_fingerprints,
+    is_dataset_ready,
+    load_gt_records,
+    prepare_all_benchmarks,
+)
 from .error_analysis import _extract_species_prefix, collect_error_cases
 from .eval import (
     compute_coco_map,
@@ -63,7 +71,10 @@ from .train import train_or_resume_yolo
 
 SOFT_GAMMA_GRID: Tuple[float, ...] = (0.25, 0.5, 1.0, 1.5)
 GO_NO_GO_MAP50_THRESHOLD: float = 0.540
+GO_NO_GO_P_VALUE_THRESHOLD: float = 0.05
 GO_NO_GO_REL_CROSS_SPECIES_REDUCTION_MIN: float = 0.25
+RUN0012_PLANTDOC_C2_BG_VAL_MAP50: float = 0.49217949322211263
+RUN0012_PLANTDOC_VAL_MAP50_TOL: float = 1e-3
 
 # Explicit, verified mapping for all 27 active PlantDoc classes -> 13 botanical plant species
 EXPLICIT_PLANTDOC_27_TO_SPECIES: Dict[str, str] = {
@@ -213,7 +224,20 @@ def build_plantdoc_species_yolo_dataset(
     cls_to_sp = np.asarray(mapping["class_to_species_idx"], dtype=np.int64)
     species_names: List[str] = list(mapping["species_names"])
 
-    # Count source images in train & val to verify exact 1-to-1 parity (no 3x duplication!)
+    # Count source images & compute split fingerprints in train & val to prevent stale split reuse (P0-0)
+    src_summary_p = os.path.join(datasets_dir, "PlantDoc", "dataset_summary.json")
+    if os.path.isfile(src_summary_p):
+        with open(src_summary_p, "r", encoding="utf-8") as sf:
+            src_sum_obj = json.load(sf)
+        if "split_seed" in src_sum_obj and int(src_sum_obj["split_seed"]) != DATASET_SPLIT_SEED:
+            raise RuntimeError(
+                f"[P0-0 SPLIT-SEED GUARD] Source PlantDoc dataset_summary.json at {src_summary_p} has "
+                f"split_seed={src_sum_obj['split_seed']} != DATASET_SPLIT_SEED={DATASET_SPLIT_SEED}!"
+            )
+
+    src_fps_all = compute_split_fingerprints(src_mc_root)
+    src_train_val_fps = {"train": src_fps_all["train"], "val": src_fps_all["val"]}
+
     expected_imgs: Dict[str, int] = {}
     for sp in ("train", "val"):
         src_img_d = os.path.join(src_mc_root, "images", sp)
@@ -229,12 +253,15 @@ def build_plantdoc_species_yolo_dataset(
         if (
             cached.get("species_names") == species_names
             and cached.get("class_to_species_idx") == cls_to_sp.tolist()
+            and cached.get("source_split_seed") == DATASET_SPLIT_SEED
+            and cached.get("source_split_fingerprints") == src_train_val_fps
             and cached.get("splits", {}).get("train", {}).get("images") == expected_imgs["train"]
             and cached.get("splits", {}).get("val", {}).get("images") == expected_imgs["val"]
         ):
             print(
                 f"⏭️ [Resume] Đã có bộ nhãn loài PlantDoc_species tại {dst_root} "
-                f"(train={expected_imgs['train']}, val={expected_imgs['val']} ảnh, 13 loài)."
+                f"(split_seed={DATASET_SPLIT_SEED}, train={expected_imgs['train']}, "
+                f"val={expected_imgs['val']} ảnh, 13 loài)."
             )
             return cached
 
@@ -312,6 +339,8 @@ def build_plantdoc_species_yolo_dataset(
     summary = {
         "dataset": "PlantDoc_species",
         "source_multiclass_dir": os.path.abspath(src_mc_root),
+        "source_split_seed": DATASET_SPLIT_SEED,
+        "source_split_fingerprints": src_train_val_fps,
         "data_yaml": os.path.abspath(yaml_path),
         "eval_test_locked": True,
         "no_offline_duplication": True,
@@ -918,6 +947,144 @@ def summarize_e2e_cross_species_errors(
     }
 
 
+def verify_c2_bg_val_parity_with_run0012(
+    actual_c2_bg_map50: float,
+    abl_val_json_path: Optional[str] = None,
+    expected_map50: float = RUN0012_PLANTDOC_C2_BG_VAL_MAP50,
+    tol: float = RUN0012_PLANTDOC_VAL_MAP50_TOL,
+) -> Dict[str, float]:
+    """Verify re-evaluated `C2_bg` on `PlantDoc val` matches `RUN-0012` (`49.22% ± 0.1 pp`) before declaring verdict."""
+    ref_map50 = float(expected_map50)
+    if abl_val_json_path and os.path.isfile(abl_val_json_path):
+        with open(abl_val_json_path, "r", encoding="utf-8") as f:
+            abl_obj = json.load(f)
+        for r in abl_obj.get("detection_results", []):
+            if r.get("key") == "C2_bg" and r.get("mAP50") is not None:
+                file_ref = float(r["mAP50"])
+                if abs(file_ref - float(expected_map50)) > float(tol):
+                    raise RuntimeError(
+                        f"[P0-0 SPLIT-DRIFT GUARD] Reference file {abl_val_json_path} C2_bg mAP@50="
+                        f"{file_ref * 100:.2f}% deviates from canonical RUN-0012 "
+                        f"({float(expected_map50) * 100:.2f}% ± {float(tol) * 100:.2f} pp)!"
+                    )
+                ref_map50 = file_ref
+                break
+
+    actual_v = float(actual_c2_bg_map50)
+    diff = abs(actual_v - ref_map50)
+    if diff > float(tol):
+        raise RuntimeError(
+            f"[P0-0 SPLIT-DRIFT GUARD] PlantDoc VAL C2_bg re-evaluation mAP@50={actual_v * 100:.2f}% "
+            f"failed RUN-0012 parity check ({ref_map50 * 100:.2f}% ± {float(tol) * 100:.2f} pp; "
+            f"|Δ|={diff * 100:.3f} pp > {float(tol) * 100:.2f} pp)! Refusing to declare C2_hier Go/No-Go verdict."
+        )
+    return {
+        "actual_c2_bg_mAP50": actual_v,
+        "run0012_c2_bg_mAP50": ref_map50,
+        "abs_diff": diff,
+        "tol": float(tol),
+    }
+
+
+def evaluate_c2_hier_go_no_go_decision(
+    by_key_row: Dict[str, Dict[str, Any]],
+    hier_variant_keys: Sequence[str],
+    pairwise_boot: Dict[str, Dict[str, Any]],
+    oracle_cross_species: Dict[str, Any],
+    c2_bg_parity_info: Optional[Dict[str, float]] = None,
+) -> Dict[str, Any]:
+    """Evaluate tightened pre-registered `H6 (C2_hier)` Go/No-Go decision rule.
+
+    Strict `GO_FOR_PAPER_2` conjunction (ALL 3 required):
+    1. `best_c2_hier_mAP50 >= 54.0%` (`0.540`)
+    2. `delta_vs_C2_bg > 0` AND two-sided paired bootstrap `p_val_vs_C2_bg < 0.05`
+    3. Relative cross-species error reduction `>= 25%` (`0.25`) without increasing either Oracle or E2E cross-species errors.
+    """
+    best_hier_key = max(hier_variant_keys, key=lambda k: float(by_key_row[k]["mAP50"]))
+    best_hier_row = by_key_row[best_hier_key]
+
+    orc_before = float(
+        (oracle_cross_species.get("oracle_c2_bg_before_gating") or {}).get(
+            "cross_species_share_of_errors", 0.512
+        )
+    )
+    orc_key_map = {
+        f"C2_hier_soft_g{g:.2f}": f"oracle_c2_hier_soft_g{g:.2f}" for g in SOFT_GAMMA_GRID
+    }
+    orc_key_map["C2_hier_hard_mask"] = "oracle_c2_hier_hard_mask"
+    orc_after = float(
+        (oracle_cross_species.get(orc_key_map[best_hier_key]) or {}).get(
+            "cross_species_share_of_errors", orc_before
+        )
+    )
+    rel_orc_reduction = (orc_before - orc_after) / max(1e-6, orc_before) if orc_before > 0.0 else 0.0
+
+    e2e_cs_before = float(by_key_row["C2_bg"]["cross_species_err_rate_at_sdet_020"])
+    e2e_cs_after = float(best_hier_row["cross_species_err_rate_at_sdet_020"])
+    rel_e2e_reduction = (
+        (e2e_cs_before - e2e_cs_after) / max(1e-6, e2e_cs_before) if e2e_cs_before > 0.0 else 0.0
+    )
+
+    best_map50 = float(best_hier_row["mAP50"])
+    cmp_vs_c2_bg = pairwise_boot[f"{best_hier_key}_vs_C2_bg"]
+    delta_vs_c2_bg = float(cmp_vs_c2_bg["delta_obs"])
+    p_val_vs_c2_bg = float(cmp_vs_c2_bg["p_value"])
+
+    meets_map_gate = bool(best_map50 >= GO_NO_GO_MAP50_THRESHOLD)
+    meets_c2_bg_gain_gate = bool(
+        (delta_vs_c2_bg > 0.0) and (p_val_vs_c2_bg < GO_NO_GO_P_VALUE_THRESHOLD)
+    )
+    meets_cs_gate = bool(
+        (
+            (rel_orc_reduction >= GO_NO_GO_REL_CROSS_SPECIES_REDUCTION_MIN)
+            or (rel_e2e_reduction >= GO_NO_GO_REL_CROSS_SPECIES_REDUCTION_MIN)
+        )
+        and (rel_orc_reduction >= -1e-9)
+        and (rel_e2e_reduction >= -1e-9)
+    )
+    is_go = bool(meets_map_gate and meets_c2_bg_gain_gate and meets_cs_gate)
+
+    decision: Dict[str, Any] = {
+        "best_c2_hier_variant": best_hier_key,
+        "best_c2_hier_mAP50_%": round(best_map50 * 100.0, 2),
+        "c2_bg_recomputed_mAP50_%": round(float(by_key_row["C2_bg"]["mAP50"]) * 100.0, 2),
+        "c2_bg_run0012_parity_verified": bool(c2_bg_parity_info is not None),
+        "target_go_mAP50_threshold_%": round(GO_NO_GO_MAP50_THRESHOLD * 100.0, 2),
+        "target_p_value_alpha": float(GO_NO_GO_P_VALUE_THRESHOLD),
+        "target_cross_species_reduction_%": round(
+            GO_NO_GO_REL_CROSS_SPECIES_REDUCTION_MIN * 100.0, 2
+        ),
+        "delta_vs_A_YOLO12n_pp": round(
+            float(pairwise_boot[f"{best_hier_key}_vs_A"]["delta_obs"]) * 100.0, 2
+        ),
+        "p_val_vs_A": float(pairwise_boot[f"{best_hier_key}_vs_A"]["p_value"]),
+        "delta_vs_B_YOLO12s_pp": round(
+            float(pairwise_boot[f"{best_hier_key}_vs_B"]["delta_obs"]) * 100.0, 2
+        ),
+        "p_val_vs_B": float(pairwise_boot[f"{best_hier_key}_vs_B"]["p_value"]),
+        "delta_vs_C2_bg_pp": round(delta_vs_c2_bg * 100.0, 2),
+        "p_val_vs_C2_bg": p_val_vs_c2_bg,
+        "oracle_cross_species_share_before_%": round(orc_before * 100.0, 2),
+        "oracle_cross_species_share_after_%": round(orc_after * 100.0, 2),
+        "oracle_cross_species_relative_reduction_%": round(rel_orc_reduction * 100.0, 2),
+        "e2e_sdet020_cross_species_share_before_%": round(e2e_cs_before * 100.0, 2),
+        "e2e_sdet020_cross_species_share_after_%": round(e2e_cs_after * 100.0, 2),
+        "e2e_sdet020_cross_species_relative_reduction_%": round(rel_e2e_reduction * 100.0, 2),
+        "meets_map50_ge_54pct": meets_map_gate,
+        "meets_delta_vs_c2_bg_pos_sig": meets_c2_bg_gain_gate,
+        "meets_cross_species_reduction": meets_cs_gate,
+        "verdict": "GO_FOR_PAPER_2" if is_go else "NO_GO_FOLD_INTO_PAPER_1_ABLATION",
+    }
+    if c2_bg_parity_info is not None:
+        decision["c2_bg_run0012_parity_check"] = {
+            "actual_mAP50_%": round(c2_bg_parity_info["actual_c2_bg_mAP50"] * 100.0, 3),
+            "run0012_mAP50_%": round(c2_bg_parity_info["run0012_c2_bg_mAP50"] * 100.0, 3),
+            "abs_diff_pp": round(c2_bg_parity_info["abs_diff"] * 100.0, 3),
+            "tol_pp": round(c2_bg_parity_info["tol"] * 100.0, 3),
+        }
+    return decision
+
+
 # ------------------------------------------------------------------------------
 # 5. MAIN STANDALONE `H6 (C2_hier)` GO/NO-GO PROBE RUNNER
 # ------------------------------------------------------------------------------
@@ -950,10 +1117,19 @@ def run_c2_hier_go_no_go_probe(
 
     out_json = os.path.join(paths.reports_dir, "PlantDoc_c2_hier_probe_val.json")
     out_csv = os.path.join(paths.reports_dir, "summary_c2_hier_probe_val.csv")
+    abl_val_p = os.path.join(paths.reports_dir, "PlantDoc_stage2_ablation_val.json")
     if resume and not recompute_eval and os.path.isfile(out_json) and os.path.isfile(out_csv):
         with open(out_json, "r", encoding="utf-8") as f:
             cached = json.load(f)
         if cached.get("smoke_test") == bool(smoke_test) and int(cached.get("seed", -1)) == int(seed):
+            if not smoke_test:
+                cached_by_key = {r["key"]: r for r in cached.get("detection_results", [])}
+                if "C2_bg" not in cached_by_key:
+                    raise RuntimeError(f"Cached {out_json} is missing 'C2_bg' row!")
+                verify_c2_bg_val_parity_with_run0012(
+                    float(cached_by_key["C2_bg"]["mAP50"]),
+                    abl_val_json_path=abl_val_p,
+                )
             print(f"⏭️ [Resume] Đã có kết quả C2_hier Go/No-Go Probe tại: {out_json}")
             return cached
 
@@ -973,10 +1149,33 @@ def run_c2_hier_go_no_go_probe(
             f"checkpoint seed=42 trước khi chạy C2_hier."
         )
 
-    # Ensure PlantDoc standardized dataset exists on local SSD
+    # Ensure PlantDoc standardized dataset exists on local SSD and is strictly locked to DATASET_SPLIT_SEED=42
     ds_root = os.path.join(paths.datasets_dir, ds_name)
-    if not os.path.isfile(os.path.join(ds_root, "dataset_summary.json")):
-        prepare_all_benchmarks(paths.datasets_dir, paths.raw_dir, seed=seed, resume=True)
+    summary_p = os.path.join(ds_root, "dataset_summary.json")
+    if not os.path.isfile(summary_p) or is_dataset_ready(paths.datasets_dir, ds_name):
+        prepare_all_benchmarks(
+            paths.datasets_dir,
+            paths.raw_dir,
+            seed=DATASET_SPLIT_SEED,
+            resume=resume,
+        )
+    else:
+        with open(summary_p, "r", encoding="utf-8") as sf:
+            partial_sum = json.load(sf)
+        raw_sp_seed = partial_sum.get("split_seed")
+        if raw_sp_seed is None or int(raw_sp_seed) != DATASET_SPLIT_SEED:
+            print(
+                f"⚠️ [P0-0 SPLIT-SEED GUARD] {summary_p} có split_seed={raw_sp_seed!r} != "
+                f"DATASET_SPLIT_SEED={DATASET_SPLIT_SEED} -> gọi prepare_all_benchmarks("
+                f"seed={DATASET_SPLIT_SEED}, force_rebuild=True)!"
+            )
+            prepare_all_benchmarks(
+                paths.datasets_dir,
+                paths.raw_dir,
+                seed=DATASET_SPLIT_SEED,
+                resume=resume,
+                force_rebuild=True,
+            )
 
     class_names = load_plantdoc_27_class_names(paths.datasets_dir, paths.reports_dir)
     mapping = build_plantdoc_species_mapping(class_names, verbose=True)
@@ -1078,7 +1277,6 @@ def run_c2_hier_go_no_go_probe(
     # 2. Same-session reference inference for A (YOLO12n), B (YOLO12s), and C2_bg
     c2_bg_fusion_mode = "alpha"
     c2_bg_alpha = 0.6
-    abl_val_p = os.path.join(paths.reports_dir, "PlantDoc_stage2_ablation_val.json")
     if os.path.isfile(abl_val_p):
         with open(abl_val_p, "r", encoding="utf-8") as f:
             abl_obj = json.load(f)
@@ -1399,56 +1597,28 @@ def run_c2_hier_go_no_go_probe(
         device=dev,
     )
 
-    # 6. Pre-registered Go/No-Go Decision Rule (`H6`)
-    orc_before = (oracle_cross_species.get("oracle_c2_bg_before_gating") or {}).get(
-        "cross_species_share_of_errors", 0.512
-    )
-    orc_key_map = {
-        f"C2_hier_soft_g{g:.2f}": f"oracle_c2_hier_soft_g{g:.2f}" for g in SOFT_GAMMA_GRID
-    }
-    orc_key_map["C2_hier_hard_mask"] = "oracle_c2_hier_hard_mask"
-    orc_after = (oracle_cross_species.get(orc_key_map[best_hier_key]) or {}).get(
-        "cross_species_share_of_errors", orc_before
-    )
-    rel_orc_reduction = (orc_before - orc_after) / max(1e-6, orc_before)
+    # 6. Pre-registered Go/No-Go Decision Rule (`H6`) with mandatory RUN-0012 C2_bg split-drift check
+    c2_bg_parity_info: Optional[Dict[str, float]] = None
+    if not smoke_test:
+        c2_bg_parity_info = verify_c2_bg_val_parity_with_run0012(
+            float(by_key_row["C2_bg"]["mAP50"]),
+            abl_val_json_path=abl_val_p,
+        )
+        print(
+            f"   🛡️ [RUN-0012 Parity Guard] PlantDoc VAL C2_bg mAP@50="
+            f"{c2_bg_parity_info['actual_c2_bg_mAP50']*100:.2f}% khớp chuẩn RUN-0012 "
+            f"({c2_bg_parity_info['run0012_c2_bg_mAP50']*100:.2f}% ± "
+            f"{c2_bg_parity_info['tol']*100:.2f} pp)."
+        )
 
-    e2e_cs_before = float(by_key_row["C2_bg"]["cross_species_err_rate_at_sdet_020"])
-    e2e_cs_after = float(best_hier_row["cross_species_err_rate_at_sdet_020"])
-    rel_e2e_reduction = (e2e_cs_before - e2e_cs_after) / max(1e-6, e2e_cs_before)
-
-    best_map50 = float(best_hier_row["mAP50"])
-    meets_map_gate = best_map50 >= GO_NO_GO_MAP50_THRESHOLD
-    meets_cs_gate = (rel_orc_reduction >= GO_NO_GO_REL_CROSS_SPECIES_REDUCTION_MIN) or (
-        rel_e2e_reduction >= GO_NO_GO_REL_CROSS_SPECIES_REDUCTION_MIN
+    go_no_go = evaluate_c2_hier_go_no_go_decision(
+        by_key_row=by_key_row,
+        hier_variant_keys=hier_variant_keys,
+        pairwise_boot=pairwise_boot,
+        oracle_cross_species=oracle_cross_species,
+        c2_bg_parity_info=c2_bg_parity_info,
     )
-    is_go = bool(meets_map_gate and meets_cs_gate)
-
-    go_no_go = {
-        "best_c2_hier_variant": best_hier_key,
-        "best_c2_hier_mAP50_%": round(best_map50 * 100.0, 2),
-        "target_go_mAP50_threshold_%": round(GO_NO_GO_MAP50_THRESHOLD * 100.0, 2),
-        "delta_vs_A_YOLO12n_pp": round(
-            float(pairwise_boot[f"{best_hier_key}_vs_A"]["delta_obs"]) * 100.0, 2
-        ),
-        "p_val_vs_A": float(pairwise_boot[f"{best_hier_key}_vs_A"]["p_value"]),
-        "delta_vs_B_YOLO12s_pp": round(
-            float(pairwise_boot[f"{best_hier_key}_vs_B"]["delta_obs"]) * 100.0, 2
-        ),
-        "p_val_vs_B": float(pairwise_boot[f"{best_hier_key}_vs_B"]["p_value"]),
-        "delta_vs_C2_bg_pp": round(
-            float(pairwise_boot[f"{best_hier_key}_vs_C2_bg"]["delta_obs"]) * 100.0, 2
-        ),
-        "p_val_vs_C2_bg": float(pairwise_boot[f"{best_hier_key}_vs_C2_bg"]["p_value"]),
-        "oracle_cross_species_share_before_%": round(orc_before * 100.0, 2),
-        "oracle_cross_species_share_after_%": round(orc_after * 100.0, 2),
-        "oracle_cross_species_relative_reduction_%": round(rel_orc_reduction * 100.0, 2),
-        "e2e_sdet020_cross_species_share_before_%": round(e2e_cs_before * 100.0, 2),
-        "e2e_sdet020_cross_species_share_after_%": round(e2e_cs_after * 100.0, 2),
-        "e2e_sdet020_cross_species_relative_reduction_%": round(rel_e2e_reduction * 100.0, 2),
-        "meets_map50_ge_54pct": meets_map_gate,
-        "meets_cross_species_reduction": meets_cs_gate,
-        "verdict": "GO_FOR_PAPER_2" if is_go else "NO_GO_FOLD_INTO_PAPER_1_ABLATION",
-    }
+    best_hier_key = str(go_no_go["best_c2_hier_variant"])
 
     # Verify all 49 seed=42 checkpoints in full_run on Drive AFTER running!
     if os.path.isfile(full_run_sha256_p) and os.path.isdir(full_run_runs_d):
