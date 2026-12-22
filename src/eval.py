@@ -1623,6 +1623,7 @@ def run_full_benchmark_experiment(
     duplicates_csv: Optional[str] = None,
     device: Optional[str] = None,
     recompute_eval: bool = False,
+    forbid_training: bool = False,
 ) -> Dict[str, Any]:
     """Run all 5 benchmark configurations (A, B, C, W, E) on 1 dataset with full RESUME support.
 
@@ -1657,7 +1658,9 @@ def run_full_benchmark_experiment(
                 print_dataset_summary(cached)
                 return cached
         except Exception as e:
-            print(f"⚠️ File kết quả cũ bị lỗi ({e}), chạy lại {ds_name}.")
+            raise RuntimeError(
+                f"Corrupt cached benchmark report JSON at {out_json} (refusing silent ignore): {e}"
+            ) from e
 
     print("=" * 85)
     lock_msg = (
@@ -1710,6 +1713,7 @@ def run_full_benchmark_experiment(
         cfg,
         resume=resume,
         seed=seed,
+        forbid_training=forbid_training,
     )
     params_1s_n = count_parameters(best_1s_n.model)
     gflops_1s_n = measure_model_gflops(best_1s_n.model, (1, 3, cfg["det_imgsz"], cfg["det_imgsz"]))
@@ -1724,6 +1728,7 @@ def run_full_benchmark_experiment(
         cfg,
         resume=resume,
         seed=seed,
+        forbid_training=forbid_training,
     )
     params_1s_s = count_parameters(best_1s_s.model)
     gflops_1s_s = measure_model_gflops(best_1s_s.model, (1, 3, cfg["det_imgsz"], cfg["det_imgsz"]))
@@ -1738,6 +1743,7 @@ def run_full_benchmark_experiment(
         cfg,
         resume=resume,
         seed=seed,
+        forbid_training=forbid_training,
     )
     params_s1 = count_parameters(best_s1.model)
     gflops_s1 = measure_model_gflops(best_s1.model, (1, 3, cfg["det_imgsz"], cfg["det_imgsz"]))
@@ -1761,6 +1767,7 @@ def run_full_benchmark_experiment(
         seed=seed,
         workers=cfg["workers"],
         device=dev,
+        forbid_training=forbid_training,
     )
     params_s2 = s2_ckpt["n_params"]
     gflops_s2_per_box = measure_model_gflops(
@@ -1786,6 +1793,7 @@ def run_full_benchmark_experiment(
         seed=seed,
         workers=cfg["workers"],
         device=dev,
+        forbid_training=forbid_training,
     )
 
     # Tune alpha strictly on VAL

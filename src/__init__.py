@@ -20,9 +20,22 @@ from .stage2_ablation import (
     ModelEMA,
     classify_proposals_by_gt_iou,
     compute_bg_suppressed_scores,
+    evaluate_stage2_locked_test_for_dataset,
+    extract_locked_seed_cfg_from_val_json,
     generate_stage2_ablation_summary_tables,
     run_stage2_ablation_for_dataset,
     sync_baseline_eval_on_current_device,
+)
+from .multi_seed import (
+    acquire_one_shot_test_unlock_guard,
+    aggregate_seed_results,
+    build_locked_test_config,
+    compute_cross_dataset_holm_summary,
+    holm_bonferroni_adjust,
+    run_multi_seed_experiment,
+    run_multi_seed_suite,
+    snapshot_seed_checkpoints_sha256,
+    verify_seed_checkpoints_sha256,
 )
 
 __all__ = [
@@ -44,5 +57,16 @@ __all__ = [
     "compute_bg_suppressed_scores",
     "sync_baseline_eval_on_current_device",
     "run_stage2_ablation_for_dataset",
+    "extract_locked_seed_cfg_from_val_json",
+    "evaluate_stage2_locked_test_for_dataset",
     "generate_stage2_ablation_summary_tables",
+    "holm_bonferroni_adjust",
+    "compute_cross_dataset_holm_summary",
+    "aggregate_seed_results",
+    "snapshot_seed_checkpoints_sha256",
+    "verify_seed_checkpoints_sha256",
+    "build_locked_test_config",
+    "acquire_one_shot_test_unlock_guard",
+    "run_multi_seed_experiment",
+    "run_multi_seed_suite",
 ]

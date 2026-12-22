@@ -236,7 +236,25 @@ class TestPriority1AndStage2Ablation(unittest.TestCase):
                 )
                 df_det = res_rep["df_det_all"]
                 self.assertIn("eval_device", df_det.columns)
-                self.assertEqual(set(df_det["eval_device"].unique()), {"CUDA:Tesla T4", "CPU"})
+                self.assertEqual(set(df_det["eval_device"].unique()), {"CUDA:Tesla T4"})
+
+                # Also verify mixed-hardware warning path when one copied report is marked CPU
+                pd_tmp = os.path.join(tmp_dir, "PlantDoc_results_val.json")
+                with open(pd_tmp, "r", encoding="utf-8") as f:
+                    pd_obj = json.load(f)
+                pd_obj["eval_device"] = "cpu"
+                pd_obj["eval_gpu_name"] = "CPU"
+                pd_obj["eval_device_label"] = "CPU"
+                for r in pd_obj["detection_results"]:
+                    r["eval_device"] = "CPU"
+                with open(pd_tmp, "w", encoding="utf-8") as f:
+                    json.dump(pd_obj, f)
+                res_mixed = generate_multi_benchmark_reports(
+                    reports_dir=tmp_dir, eval_split="val", schema_version=SCHEMA_VERSION, show_plots=False
+                )
+                self.assertEqual(
+                    set(res_mixed["df_det_all"]["eval_device"].unique()), {"CUDA:Tesla T4", "CPU"}
+                )
 
                 # Verify seed=42 reuse detects existing full_run/runs checkpoints without retraining
                 cfg_full = build_default_cfg(smoke_test=False, seed=42)

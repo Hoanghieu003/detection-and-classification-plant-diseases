@@ -1,0 +1,210 @@
+{
+  "protected_seed": 42,
+  "runs_dir": "/content/drive/MyDrive/two_stage_benchmark/full_run/runs",
+  "created_at_utc": "2026-12-22T01:53:12.705903+00:00",
+  "total_files": 49,
+  "datasets": {
+    "PlantDoc": {
+      "1stage_yolo12n/.done.json": {
+        "sha256": "aed0146e6f06a2bced3b90038e25425b10f70225e91fffae88bce64bf88d30bf",
+        "size_bytes": 104
+      },
+      "1stage_yolo12n/weights/best.pt": {
+        "sha256": "64cc09b958f9073dcd2fc76e64858021e8af386ec8962e68f9eee64f6a398ee9",
+        "size_bytes": 5549786
+      },
+      "1stage_yolo12n/weights/last.pt": {
+        "sha256": "cc50ad9541a775a2ce08dde560659e043c7629c3d7e0a230109c4064320cde59",
+        "size_bytes": 5549786
+      },
+      "1stage_yolo12s/.done.json": {
+        "sha256": "16b78d769e53c7fca7076761721a6c6013f2a6a612bd5b87935fe505350f4da0",
+        "size_bytes": 104
+      },
+      "1stage_yolo12s/weights/best.pt": {
+        "sha256": "9b578209b83fcc3b81c191058162f3f83c8d58d92c3d94cb7ac4e63d6e7ff25c",
+        "size_bytes": 18938074
+      },
+      "1stage_yolo12s/weights/last.pt": {
+        "sha256": "ecde019681f2388a471ced624efe771c3cba56415525890810ae7cfa85c644dc",
+        "size_bytes": 18938074
+      },
+      "stage1_1class_yolo12n/.done.json": {
+        "sha256": "aed0146e6f06a2bced3b90038e25425b10f70225e91fffae88bce64bf88d30bf",
+        "size_bytes": 104
+      },
+      "stage1_1class_yolo12n/weights/best.pt": {
+        "sha256": "4293d3dd3ad517391aedcf6df210bf9ed9d552bc5fe1a926bb3b1448944f4917",
+        "size_bytes": 5536794
+      },
+      "stage1_1class_yolo12n/weights/last.pt": {
+        "sha256": "d194fde8dcf4b6ee421d8cc7c8721515ce05fde4697d90ab960bccba95e19d0e",
+        "size_bytes": 5536794
+      },
+      "stage2_cls_best.pt": {
+        "sha256": "77b008c31905836d084966f106a1a2b321ff59ee2ee06f78d8d04a5593255f5b",
+        "size_bytes": 16466207
+      },
+      "stage2_cls_last.pt": {
+        "sha256": "37e4c30f7e539f0430c35cd780f011dd1fc1012d9286a5ebd65e21f0f47a1331",
+        "size_bytes": 48991129
+      },
+      "whole_image_cls_best.pt": {
+        "sha256": "7d891e6c157a6e1c206dda3bb8e7663766bab1bf785f888b986c92ad6c181d6d",
+        "size_bytes": 16468037
+      },
+      "whole_image_cls_last.pt": {
+        "sha256": "f8989ef4dc955bcf8320c1869d4b4950750b72cb9b592c9bf9aabb1efb41f90c",
+        "size_bytes": 48993722
+      },
+      "stage2_c2_bg_best.pt": {
+        "sha256": "dc82d4486e66f0987d719779150f8fa21d4f1dcc69e3af27c604118bc46609db",
+        "size_bytes": 16472379
+      },
+      "stage2_c2_bg_last.pt": {
+        "sha256": "d13f15a0b2f8176a2777578cf39c3899a623203201b7d9e5b07af971b552c5b3",
+        "size_bytes": 65481370
+      },
+      "stage2_c_ctx_best.pt": {
+        "sha256": "a08db9fd91f20f053d60092a7a31b4bfaa9d604ae42a7fd86eff6580d7aed726",
+        "size_bytes": 16467259
+      },
+      "stage2_c_ctx_last.pt": {
+        "sha256": "a439c2bc6586ef3babeade5ced3064d9058631ac971c7eb7a6e171ee9135366c",
+        "size_bytes": 65458458
+      }
+    },
+    "TomatoVillage": {
+      "1stage_yolo12n/.done.json": {
+        "sha256": "aed0146e6f06a2bced3b90038e25425b10f70225e91fffae88bce64bf88d30bf",
+        "size_bytes": 104
+      },
+      "1stage_yolo12n/weights/best.pt": {
+        "sha256": "0fa27999d30d1d3941320a66b1a93b3bcfb018cb1a75547124f9f767dcad1f4a",
+        "size_bytes": 5552218
+      },
+      "1stage_yolo12n/weights/last.pt": {
+        "sha256": "17cffca895777c40aa01911b66717e5b6b073559fa45aab5dc227f150412e64b",
+        "size_bytes": 5552218
+      },
+      "1stage_yolo12s/.done.json": {
+        "sha256": "16b78d769e53c7fca7076761721a6c6013f2a6a612bd5b87935fe505350f4da0",
+        "size_bytes": 104
+      },
+      "1stage_yolo12s/weights/best.pt": {
+        "sha256": "fb8682bcc74acaf3f7789fbf76262f6ee5b29348d5dd96264e866ff88283acf5",
+        "size_bytes": 18934554
+      },
+      "1stage_yolo12s/weights/last.pt": {
+        "sha256": "db822cafe3559d2245584b09878b79cbf0b77ec5b325caa4bba6e4b4a0ac7d54",
+        "size_bytes": 18934554
+      },
+      "stage1_1class_yolo12n/.done.json": {
+        "sha256": "aed0146e6f06a2bced3b90038e25425b10f70225e91fffae88bce64bf88d30bf",
+        "size_bytes": 104
+      },
+      "stage1_1class_yolo12n/weights/best.pt": {
+        "sha256": "7af06513de03f6d2bf8cafd3597c3fb3f20e1243834c7a322ab730704672852a",
+        "size_bytes": 5549786
+      },
+      "stage1_1class_yolo12n/weights/last.pt": {
+        "sha256": "b3f72766123f700e6151c631d86eefc014012b057eee61284856966b65ecbcd5",
+        "size_bytes": 5549786
+      },
+      "stage2_cls_best.pt": {
+        "sha256": "f3e630ab709d08acf1b7543d6afdad81e7010bc678a07168d9dd2d2dcf103ce8",
+        "size_bytes": 16358623
+      },
+      "stage2_cls_last.pt": {
+        "sha256": "f9666a980cfbdeb2386ce5ca3d0d2df4dd16635e888f2ef2bab066e81fcba37f",
+        "size_bytes": 48665945
+      },
+      "whole_image_cls_best.pt": {
+        "sha256": "eb638d61354681de384410ea9754bef31d9e4136d3aac393e2d027137ecc5e61",
+        "size_bytes": 16360453
+      },
+      "whole_image_cls_last.pt": {
+        "sha256": "d633f05850a7b8e39ea0479f77aeca7ec0b76492aec002eacac80a12e30732e5",
+        "size_bytes": 48670970
+      },
+      "stage2_c2_bg_best.pt": {
+        "sha256": "3cc7f6192718612bbe8d85c682a4e9398c0e391be239ef42d2fc8b21eeb679c5",
+        "size_bytes": 16364795
+      },
+      "stage2_c2_bg_last.pt": {
+        "sha256": "f31ee73c0b6fb12faec5fcfdf8cd9be944f6f0bfc804bb122f0dc6d38dc31a70",
+        "size_bytes": 65051034
+      },
+      "stage2_c_ctx_best.pt": {
+        "sha256": "9b8e81deee8c565ad42524fa3e4f2ee1639df68d609e3a1f0aeb3daf56198be3",
+        "size_bytes": 16359675
+      },
+      "stage2_c_ctx_last.pt": {
+        "sha256": "7c93d61ae51e773ebeb4a7028f81393f5ad48858c4fd6935a96e716955734a62",
+        "size_bytes": 65028122
+      }
+    },
+    "CoffeeLeafCO": {
+      "1stage_yolo12n/.done.json": {
+        "sha256": "aed0146e6f06a2bced3b90038e25425b10f70225e91fffae88bce64bf88d30bf",
+        "size_bytes": 104
+      },
+      "1stage_yolo12n/weights/best.pt": {
+        "sha256": "a961125cb659976b4b37a02dad5aceca5fff7d4f3fb3dbf2a93112403d6e7c15",
+        "size_bytes": 5527002
+      },
+      "1stage_yolo12n/weights/last.pt": {
+        "sha256": "60ed1d267bf97abb64e2e330da84e7e56ac41a55d46bc42e79ba731141b6d620",
+        "size_bytes": 5527002
+      },
+      "1stage_yolo12s/.done.json": {
+        "sha256": "16b78d769e53c7fca7076761721a6c6013f2a6a612bd5b87935fe505350f4da0",
+        "size_bytes": 104
+      },
+      "1stage_yolo12s/weights/best.pt": {
+        "sha256": "5d7f38b78e631ae486727668e4d8a4b94a1bc86c3965537c2994ae9727a77dea",
+        "size_bytes": 18908314
+      },
+      "1stage_yolo12s/weights/last.pt": {
+        "sha256": "23b9584cf3f413a475be505e598744e5b8bbfce95aa6d920f78652552b5372f7",
+        "size_bytes": 18908314
+      },
+      "stage1_1class_yolo12n/.done.json": {
+        "sha256": "aed0146e6f06a2bced3b90038e25425b10f70225e91fffae88bce64bf88d30bf",
+        "size_bytes": 104
+      },
+      "stage1_1class_yolo12n/weights/best.pt": {
+        "sha256": "13a3405bb108ef53ed472f8ea4cbafd850c8904e00b0a2961363e54431493c99",
+        "size_bytes": 5525978
+      },
+      "stage1_1class_yolo12n/weights/last.pt": {
+        "sha256": "7383097417d43a5c376cdb4b94d178e7e6cf28b141cf805987c366bbdc94a0a1",
+        "size_bytes": 5525978
+      },
+      "stage2_cls_best.pt": {
+        "sha256": "614065836a49b97f3058859a004b7052ebf9abc9e21f0318a23d4a67288008a7",
+        "size_bytes": 16343263
+      },
+      "stage2_cls_last.pt": {
+        "sha256": "d9a8408a55c33049745beb1ad43b7c679e7f9bf0dd7c120d61f92d93e4c16b0e",
+        "size_bytes": 48619865
+      },
+      "whole_image_cls_best.pt": {
+        "sha256": "e2315a28050a60286d877ad666f3a2e73461e2527940595d95b5f829964e329d",
+        "size_bytes": 16345093
+      },
+      "whole_image_cls_last.pt": {
+        "sha256": "82d8adfd554cb2a39f2c43cd023f69b15575514785920130ee74f166b7bac708",
+        "size_bytes": 48624890
+      },
+      "stage2_c2_bg_best.pt": {
+        "sha256": "d3bfc6bcd904be3ab5a53200446c2fffacd7569f1ea35e58a4ed4157734df751",
+        "size_bytes": 16349435
+      },
+      "stage2_c2_bg_last.pt": {
+        "sha256": "d5ae6629a1033a6a8a28f764ed15fe08035ae50e1da02dd14450c83cdf64175d",
+        "size_bytes": 64987162
+      }
+    }
+  }
+}

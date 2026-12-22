@@ -33,6 +33,7 @@ def train_classifier(
     seed: int = 42,
     workers: int = 2,
     device: Optional[str] = None,
+    forbid_training: bool = False,
 ) -> Tuple[torch.nn.Module, Dict[str, Any], List[Dict[str, Any]]]:
     """Train classifier (EfficientNet-B0) with mild class-balanced CE loss & per-epoch resume.
 
@@ -49,15 +50,40 @@ def train_classifier(
     if resume and os.path.exists(save_path) and os.path.exists(last_path):
         try:
             last_state = torch.load(last_path, map_location=dev, weights_only=False)
-            if last_state.get("completed", False) and last_state.get("target_epochs") == epochs:
-                model, ckpt = load_classifier(save_path, device=dev)
-                print(
-                    f"   ⏭️ [Resume] Đã có Classifier hoàn chỉnh tại {os.path.basename(save_path)} "
-                    f"(Best Val Acc={ckpt['best_val_acc']:.4f}, Macro-F1={ckpt['best_val_macro_f1']:.4f})"
-                )
-                return model, ckpt, last_state.get("history", [])
         except Exception as e:
-            print(f"   ⚠️ Không đọc được checkpoint cũ ({e}), huấn luyện lại từ đầu.")
+            raise RuntimeError(
+                f"Corrupt classifier last-checkpoint {last_path} (refusing silent retrain): {e}"
+            ) from e
+        last_seed = last_state.get("seed")
+        if last_seed is not None and int(last_seed) != int(seed):
+            raise RuntimeError(
+                f"Classifier resume seed mismatch at {last_path}: "
+                f"checkpoint seed={last_seed} != requested seed={seed}."
+            )
+        if last_state.get("completed", False) and int(last_state.get("target_epochs", -1)) == int(epochs):
+            try:
+                model, ckpt = load_classifier(save_path, device=dev)
+            except Exception as e:
+                raise RuntimeError(
+                    f"Corrupt classifier best-checkpoint {save_path} (refusing silent retrain): {e}"
+                ) from e
+            best_seed = ckpt.get("seed")
+            if best_seed is not None and int(best_seed) != int(seed):
+                raise RuntimeError(
+                    f"Classifier best-checkpoint seed mismatch at {save_path}: "
+                    f"checkpoint seed={best_seed} != requested seed={seed}."
+                )
+            print(
+                f"   ⏭️ [Resume] Đã có Classifier hoàn chỉnh tại {os.path.basename(save_path)} "
+                f"(seed={seed}, Best Val Acc={ckpt['best_val_acc']:.4f}, Macro-F1={ckpt['best_val_macro_f1']:.4f})"
+            )
+            return model, ckpt, last_state.get("history", [])
+
+    if forbid_training:
+        raise RuntimeError(
+            f"forbid_training=True (protected seed={seed}): refusing to train or overwrite "
+            f"classifier checkpoint {save_path}."
+        )
 
     train_tf, eval_tf = get_cls_transforms(imgsz)
     train_ds = ManifestImageDataset(
@@ -118,20 +144,28 @@ def train_classifier(
     if resume and os.path.exists(last_path):
         try:
             st = torch.load(last_path, map_location=dev, weights_only=False)
-            if st.get("target_epochs") == epochs and 1 <= st.get("epoch", 0) < epochs:
-                model.load_state_dict(st["state_dict"])
-                optimizer.load_state_dict(st["optimizer"])
-                scheduler.load_state_dict(st["scheduler"])
-                if st.get("scaler") is not None:
-                    scaler.load_state_dict(st["scaler"])
-                start_epoch = st["epoch"] + 1
-                best_score = st.get("best_score", -1.0)
-                history = st.get("history", [])
-                print(
-                    f"   🔄 [Resume] Tiếp tục huấn luyện Classifier từ epoch {start_epoch}/{epochs}..."
-                )
         except Exception as e:
-            print(f"   ⚠️ Không thể resume giữa chừng ({e}), huấn luyện từ epoch 1.")
+            raise RuntimeError(
+                f"Corrupt mid-epoch classifier checkpoint {last_path} (refusing silent retrain): {e}"
+            ) from e
+        st_seed = st.get("seed")
+        if st_seed is not None and int(st_seed) != int(seed):
+            raise RuntimeError(
+                f"Mid-epoch classifier seed mismatch at {last_path}: "
+                f"checkpoint seed={st_seed} != requested seed={seed}."
+            )
+        if int(st.get("target_epochs", -1)) == int(epochs) and 1 <= int(st.get("epoch", 0)) < int(epochs):
+            model.load_state_dict(st["state_dict"])
+            optimizer.load_state_dict(st["optimizer"])
+            scheduler.load_state_dict(st["scheduler"])
+            if st.get("scaler") is not None:
+                scaler.load_state_dict(st["scaler"])
+            start_epoch = int(st["epoch"]) + 1
+            best_score = float(st.get("best_score", -1.0))
+            history = st.get("history", [])
+            print(
+                f"   🔄 [Resume] Tiếp tục huấn luyện Classifier (seed={seed}) từ epoch {start_epoch}/{epochs}..."
+            )
 
     t0 = time.time()
     for ep in range(start_epoch, epochs + 1):
@@ -244,14 +278,13 @@ def train_or_resume_yolo(
     cfg: Dict[str, Any],
     resume: bool = True,
     seed: Optional[int] = None,
+    forbid_training: bool = False,
 ):
     """Train or safely resume Ultralytics YOLO detector with `.done.json` tracking.
 
     Guards against the Ultralytics 8.4.237 bug where calling `train(resume=True)` on a
     finalized checkpoint (`epoch == -1`) falls back to `coco8.yaml`.
     """
-    from ultralytics import YOLO
-
     run_seed = int(cfg.get("seed", 42) if seed is None else seed)
     run_dir = os.path.join(project_dir, run_name)
     best_pt = os.path.join(run_dir, "weights", "best.pt")
@@ -262,17 +295,36 @@ def train_or_resume_yolo(
         try:
             with open(done_flag, "r", encoding="utf-8") as f:
                 meta = json.load(f)
-            if (
-                meta.get("epochs") == cfg["det_epochs"]
-                and meta.get("fraction") == cfg["det_fraction"]
-                and meta.get("seed", run_seed) == run_seed
-            ):
-                print(
-                    f"   ⏭️ [Resume] Đã có YOLO checkpoint hoàn chỉnh: {run_name}/weights/best.pt"
-                )
-                return YOLO(best_pt)
-        except Exception:
-            pass
+        except Exception as e:
+            raise RuntimeError(
+                f"Corrupt YOLO completion flag {done_flag} (refusing silent retrain): {e}"
+            ) from e
+        meta_seed = meta.get("seed")
+        if meta_seed is not None and int(meta_seed) != int(run_seed):
+            raise RuntimeError(
+                f"YOLO resume seed mismatch at {done_flag}: "
+                f"checkpoint seed={meta_seed} != requested seed={run_seed}."
+            )
+        if (
+            meta.get("completed", True)
+            and int(meta.get("epochs", -1)) == int(cfg["det_epochs"])
+            and float(meta.get("fraction", -1.0)) == float(cfg["det_fraction"])
+            and int(meta.get("seed", run_seed)) == int(run_seed)
+        ):
+            from ultralytics import YOLO
+
+            print(
+                f"   ⏭️ [Resume] Đã có YOLO checkpoint hoàn chỉnh (seed={run_seed}): {run_name}/weights/best.pt"
+            )
+            return YOLO(best_pt)
+
+    if forbid_training:
+        raise RuntimeError(
+            f"forbid_training=True (protected seed={run_seed}): refusing to train or overwrite "
+            f"YOLO checkpoint {best_pt}."
+        )
+
+    from ultralytics import YOLO
 
     resumed_ok = False
     if resume and os.path.exists(last_pt):

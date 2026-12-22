@@ -14,8 +14,9 @@ _raw/
 *.onnx
 *.engine
 *.safetensors
-smoke_test/runs/
+smoke_test/
 full_run/runs/
+full_run/seed_*/runs/
 runs/
 weights/
 
