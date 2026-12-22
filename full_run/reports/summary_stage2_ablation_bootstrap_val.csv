@@ -1,0 +1,27 @@
+Dataset,Comparison,N_Imgs,B_Replicates,Delta mAP@50 (pp),95% CI (pp),Bootstrap p-val (2-sided),P(LHS > RHS)
+CoffeeLeafCO,C2_bg (H4b) vs C (Naive 2-Stage),382,2000,0.84,"[+0.23, +1.30]",0.005997,99.75%
+CoffeeLeafCO,C2_bg (H4b) vs A (1-Stage YOLO12n),382,2000,0.73,"[-0.13, +1.60]",0.1069,94.70%
+CoffeeLeafCO,C2_bg (H4b) vs B (1-Stage YOLO12s),382,2000,-0.09,"[-1.34, +1.14]",0.7796,38.95%
+CoffeeLeafCO,C (Naive 2-Stage) vs A (1-Stage YOLO12n),382,2000,-0.12,"[-0.83, +0.81]",0.9145,45.70%
+CoffeeLeafCO,C (Naive 2-Stage) vs B (1-Stage YOLO12s),382,2000,-0.93,"[-2.08, +0.40]",0.1509,7.50%
+CoffeeLeafCO,A (1-Stage YOLO12n) vs B (1-Stage YOLO12s),382,2000,-0.81,"[-1.95, +0.43]",0.1659,8.25%
+PlantDoc,C_ctx (H4a) vs C (Naive 2-Stage),352,2000,0.3,"[-2.41, +3.04]",0.7926,60.40%
+PlantDoc,C2_bg (H4b) vs C (Naive 2-Stage),352,2000,0.51,"[-2.26, +3.45]",0.7406,63.00%
+PlantDoc,C2_bg (H4b) vs C_ctx (H4a),352,2000,0.21,"[-2.20, +2.68]",0.8806,56.00%
+PlantDoc,C_ctx (H4a) vs A (1-Stage YOLO12n),352,2000,-4.07,"[-7.87, -0.51]",0.02499,1.20%
+PlantDoc,C_ctx (H4a) vs B (1-Stage YOLO12s),352,2000,-6.88,"[-10.32, -3.30]",0.0009995,0.00%
+PlantDoc,C2_bg (H4b) vs A (1-Stage YOLO12n),352,2000,-3.86,"[-7.85, -0.14]",0.04498,2.20%
+PlantDoc,C2_bg (H4b) vs B (1-Stage YOLO12s),352,2000,-6.67,"[-10.27, -2.92]",0.0009995,0.00%
+PlantDoc,C (Naive 2-Stage) vs A (1-Stage YOLO12n),352,2000,-4.38,"[-8.55, -0.60]",0.02199,1.05%
+PlantDoc,C (Naive 2-Stage) vs B (1-Stage YOLO12s),352,2000,-7.18,"[-10.77, -3.29]",0.0009995,0.00%
+PlantDoc,A (1-Stage YOLO12n) vs B (1-Stage YOLO12s),352,2000,-2.8,"[-6.24, +0.90]",0.1489,7.40%
+TomatoVillage,C_ctx (H4a) vs C (Naive 2-Stage),268,2000,4.79,"[+0.17, +10.97]",0.03698,98.20%
+TomatoVillage,C2_bg (H4b) vs C (Naive 2-Stage),268,2000,7.62,"[+1.92, +12.51]",0.0009995,100.00%
+TomatoVillage,C2_bg (H4b) vs C_ctx (H4a),268,2000,2.83,"[+0.76, +4.80]",0.0009995,100.00%
+TomatoVillage,C_ctx (H4a) vs A (1-Stage YOLO12n),268,2000,-5.93,"[-10.87, -0.64]",0.03398,1.65%
+TomatoVillage,C_ctx (H4a) vs B (1-Stage YOLO12s),268,2000,-2.61,"[-7.41, +1.93]",0.2239,11.15%
+TomatoVillage,C2_bg (H4b) vs A (1-Stage YOLO12n),268,2000,-3.1,"[-7.77, +1.08]",0.1749,8.70%
+TomatoVillage,C2_bg (H4b) vs B (1-Stage YOLO12s),268,2000,0.23,"[-4.58, +4.17]",0.9275,46.35%
+TomatoVillage,C (Naive 2-Stage) vs A (1-Stage YOLO12n),268,2000,-10.72,"[-16.35, -4.35]",0.0009995,0.00%
+TomatoVillage,C (Naive 2-Stage) vs B (1-Stage YOLO12s),268,2000,-7.39,"[-12.59, -3.24]",0.002999,0.10%
+TomatoVillage,A (1-Stage YOLO12n) vs B (1-Stage YOLO12s),268,2000,3.33,"[-2.97, +8.55]",0.3138,84.35%

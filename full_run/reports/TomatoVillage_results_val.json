@@ -6,6 +6,7 @@
   "eval_test": false,
   "eval_device": "cuda",
   "eval_gpu_name": "Tesla T4",
+  "eval_device_label": "CUDA:Tesla T4",
   "dataset": "TomatoVillage",
   "num_classes": 6,
   "class_names": [
@@ -40,6 +41,7 @@
   "detection_results": [
     {
       "model": "1-Stage YOLO12n",
+      "eval_device": "CUDA:Tesla T4",
       "params_M": 2.58,
       "base_gflops": 7.37,
       "per_box_gflops": 0.0,
@@ -51,10 +53,11 @@
       "gflops_op_mean": 7.37,
       "gflops_op_p95": 7.37,
       "gflops_eval_mean": 7.37,
-      "latency_op_ms": 15.0,
-      "latency_eval_ms": 14.7,
-      "latency_ms": 15.0,
+      "latency_op_ms": 16.0,
+      "latency_eval_ms": 20.6,
+      "latency_ms": 16.0,
       "mAP50": 0.5211894507902454,
+      "box_weighted_mAP50": 0.5493297603205056,
       "map50_ci95_low": 0.41508779237393606,
       "map50_ci95_high": 0.5916507236326809,
       "mAP50_95": 0.24850167005506468,
@@ -69,10 +72,18 @@
       "e2e_precision": 0.656900212314225,
       "e2e_recall": 0.5030894308943089,
       "e2e_f1": 0.5697974217311234,
+      "num_neg_images": 0,
+      "neg_total_fp": null,
+      "neg_imgs_with_fp": null,
+      "neg_fp_per_img": null,
+      "neg_false_alarm_rate": null,
+      "s1_neg_fp_per_img": null,
       "best_op_thr_val": 0.2,
       "e2e_precision_best_thr": 0.656900212314225,
       "e2e_recall_best_thr": 0.5030894308943089,
       "e2e_f1_best_thr": 0.5697974217311234,
+      "neg_fp_per_img_best_thr": null,
+      "neg_false_alarm_rate_best_thr": null,
       "per_class_AP50": {
         "0": 0.6016901943663483,
         "1": 0.5341525096068555,
@@ -80,10 +91,19 @@
         "3": 0.14409230670872866,
         "4": 0.7131096407960122,
         "5": 0.627238948554771
+      },
+      "per_class_gt_boxes": {
+        "0": 73,
+        "1": 1964,
+        "2": 333,
+        "3": 34,
+        "4": 19,
+        "5": 652
       }
     },
     {
       "model": "1-Stage YOLO12s",
+      "eval_device": "CUDA:Tesla T4",
       "params_M": 9.26,
       "base_gflops": 23.18,
       "per_box_gflops": 0.0,
@@ -95,10 +115,11 @@
       "gflops_op_mean": 23.18,
       "gflops_op_p95": 23.18,
       "gflops_eval_mean": 23.18,
-      "latency_op_ms": 14.5,
-      "latency_eval_ms": 15.4,
-      "latency_ms": 14.5,
+      "latency_op_ms": 17.9,
+      "latency_eval_ms": 17.3,
+      "latency_ms": 17.9,
       "mAP50": 0.4879274137980466,
+      "box_weighted_mAP50": 0.5685878836626802,
       "map50_ci95_low": 0.41702517251410093,
       "map50_ci95_high": 0.5486771792087555,
       "mAP50_95": 0.24906506023304034,
@@ -113,10 +134,18 @@
       "e2e_precision": 0.6592716617831729,
       "e2e_recall": 0.5121951219512195,
       "e2e_f1": 0.5765007320644217,
+      "num_neg_images": 0,
+      "neg_total_fp": null,
+      "neg_imgs_with_fp": null,
+      "neg_fp_per_img": null,
+      "neg_false_alarm_rate": null,
+      "s1_neg_fp_per_img": null,
       "best_op_thr_val": 0.2,
       "e2e_precision_best_thr": 0.6592716617831729,
       "e2e_recall_best_thr": 0.5121951219512195,
       "e2e_f1_best_thr": 0.5765007320644217,
+      "neg_fp_per_img_best_thr": null,
+      "neg_false_alarm_rate_best_thr": null,
       "per_class_AP50": {
         "0": 0.5732814930940314,
         "1": 0.5607942268178594,
@@ -124,10 +153,19 @@
         "3": 0.0400798606197984,
         "4": 0.5843808184894613,
         "5": 0.6376364548268795
+      },
+      "per_class_gt_boxes": {
+        "0": 73,
+        "1": 1964,
+        "2": 333,
+        "3": 34,
+        "4": 19,
+        "5": 652
       }
     },
     {
       "model": "2-Stage (YOLO12n + EffNet-B0)",
+      "eval_device": "CUDA:Tesla T4",
       "params_M": 6.6,
       "base_gflops": 7.36,
       "per_box_gflops": 0.769,
@@ -139,10 +177,11 @@
       "gflops_op_mean": 13.76,
       "gflops_op_p95": 22.75,
       "gflops_eval_mean": 80.72,
-      "latency_op_ms": 47.5,
-      "latency_eval_ms": 241.4,
-      "latency_ms": 47.5,
+      "latency_op_ms": 51.7,
+      "latency_eval_ms": 284.7,
+      "latency_ms": 51.7,
       "mAP50": 0.41397983840676394,
+      "box_weighted_mAP50": 0.5377723597821604,
       "map50_ci95_low": 0.3532575461101703,
       "map50_ci95_high": 0.4638668141640214,
       "mAP50_95": 0.21060807636820345,
@@ -157,10 +196,18 @@
       "e2e_precision": 0.6990881458966566,
       "e2e_recall": 0.44878048780487806,
       "e2e_f1": 0.5466428995840761,
+      "num_neg_images": 0,
+      "neg_total_fp": null,
+      "neg_imgs_with_fp": null,
+      "neg_fp_per_img": null,
+      "neg_false_alarm_rate": null,
+      "s1_neg_fp_per_img": null,
       "best_op_thr_val": 0.15,
       "e2e_precision_best_thr": 0.6343685300207039,
       "e2e_recall_best_thr": 0.49821138211382116,
       "e2e_f1_best_thr": 0.5581056466302369,
+      "neg_fp_per_img_best_thr": null,
+      "neg_false_alarm_rate_best_thr": null,
       "per_class_AP50": {
         "0": 0.4848828553006875,
         "1": 0.5307248720674725,
@@ -168,6 +215,14 @@
         "3": 0.010183875530410183,
         "4": 0.3356868865675324,
         "5": 0.612621399358488
+      },
+      "per_class_gt_boxes": {
+        "0": 73,
+        "1": 1964,
+        "2": 333,
+        "3": 34,
+        "4": 19,
+        "5": 652
       }
     }
   ],
@@ -274,6 +329,19 @@
       "ci95_high": -0.03239328767829217,
       "p_value": 0.0029985007496251873,
       "prob_b_better": 0.001
+    },
+    "1stage_n_vs_1stage_s": {
+      "model_b": "1stage_n",
+      "model_a": "1stage_s",
+      "n_images": 268,
+      "n_boot": 2000,
+      "delta_obs": 0.03326203699219876,
+      "boot_mean": 0.02735932187302118,
+      "boot_std": 0.028681906187166054,
+      "ci95_low": -0.02974516917047069,
+      "ci95_high": 0.08554819440834326,
+      "p_value": 0.31384307846076964,
+      "prob_b_better": 0.8435
     }
   },
   "image_level_cls_ablation": {
